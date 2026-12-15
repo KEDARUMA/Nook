@@ -1,0 +1,9 @@
+{
+  "name": "Argonaut",
+  "short_name": "Argonaut",
+  "start_url": "/",
+  "scope": "/",
+  "display": "fullscreen",
+  "background_color": "#000000",
+  "theme_color": "#000000"
+}

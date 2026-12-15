@@ -1,0 +1,14 @@
+.bootstrap/
+.wsl/
+data/*
+!data/.gitkeep
+# リポジトリに含める再現用フィクスチャ。
+!data/rag-test-data/
+!data/rag-test-data/**
+output/*
+!output/.gitkeep
+**/__pycache__/
+*.py[cod]
+
+# 環境ごとの設定（共有のマウント・対象フォルダー）。例は .env.example
+.env

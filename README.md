@@ -1,0 +1,398 @@
+# Argonaut
+
+マルチモーダルRAG検索とファイルエクスプローラー
+
+## プロジェクトの目的
+
+ため込んだメディアファイルを整理するためのファイルブラウザー。
+
+- 数万件のメディアファイルを効率よく閲覧・分類できる
+- NAS上の大量のファイルでも一覧表示で待たされないように作っており、閲覧・移動・コピー・削除をサクサク行える
+- ファイルは事前に索引とRAG登録を行う。初回の登録には長い時間がかかる
+- 以後の運用では更新されたフォルダーだけを読み直して登録するので、時間はそれほどかからない
+
+### 特徴
+
+- 大量の画像をサクサク閲覧できる
+- 動画ビュワー、コミックビュワーを搭載
+- 動画、コミック閲覧中でも、削除、コピー、移動ができる
+- 10種類のお気に入りマークを用途に分けて使い分け
+- お気に入りを選んで自動再生・ランダム再生ができる
+- 単語で画像、動画を検索が可能（RAG登録時）
+- 画像や動画で類似を検索（RAG登録時）
+
+RAG本体はUbuntu上で動き、Windows側ではWSL 2の構築と起動を行う。RAG本体のLinux移植は比較的容易と見込んでいるが、Linux上の動作は未確認である。現状のセットアップはPowerShell、WSLのディストリビューション管理、Windows側のパスに依存する。移植時はセットアップ・起動スクリプトとパス設定を置き換え、GPUと依存関係を確認する必要がある。
+
+### クイックスタート
+```powershell
+$OutputEncoding = [System.Text.UTF8Encoding]::new($false)
+Get-Content .\README.md -Raw -Encoding UTF8 | codex exec -C . "READMEの手順に従って環境をセットアップし、スモークテストと同梱テストデータのインデックス作成まで実行してください。前提条件が不足または確認不能なら、インストールや変更をせず停止して報告してください。"
+```
+
+## 技術スタック
+
+### Phase 1で使用中
+
+| 項目 | 技術・構成 |
+| --- | --- |
+| ホストOS | Windows 11 |
+| Linux環境 | 専用WSL 2ディストリビューション `RAG-Ubuntu`（Ubuntu 24.04.5） |
+| GPU | NVIDIA GeForce RTX 3070 8GB。Windows側のNVIDIAドライバーを使い、WSLからCUDAを利用する |
+| 言語・実行環境 | Python 3.12、WSL内のvenv |
+| GPU推論 | PyTorch 2.11.0+cu128、CUDA 12.8 |
+| マルチモーダルEmbedding | Jina CLIP v2でテキストと画像・動画フレームを共通のベクトル空間に変換。ベクトル次元数は1024。モデルと補助コードのリビジョンは `model-cache.json` で固定 |
+| マルチモーダル検索 | テキストはTXT・画像・動画・PDF、画像とPDFは画像・動画・PDF、動画は動画を検索 |
+| AIライブラリ | Sentence Transformers 3.4.1、Transformers 4.48.3 |
+| ベクトルDB | Qdrant Server 1.19.1（qdrant-client 1.19.1）。WSL内の127.0.0.1:6333へ接続。1024次元・Cosine・float16で保存 |
+| インデックス状態管理 | SQLiteとファイル内容ハッシュ。未変更ファイルの再登録を省き、更新ファイルを判定 |
+| テキスト処理 | TXTをチャンク化して登録。チャンク幅1000文字、重複幅100文字 |
+| 画像処理 | Pillowによる読み込みと画像Embedding |
+| 動画処理 | FFmpegによるフレーム抽出、PySceneDetect 0.7.1によるシーン検出。シーン代表フレームと5秒間隔のフレームを登録 |
+| PDF処理 | pypdfium2 5.15.2でページを画像化し、1ページ1ベクトルで登録。画像だけのPDFとZIP内PDFに対応 |
+| ZIP処理 | ZIP単位で更新を管理。内部のTXT・画像・動画・PDFを個別に登録し、結果はZIP単位に集約して内部ファイルをプレビュー |
+| CLI | `index.py` と `search.py`。検索結果などの標準出力はJSON |
+| デモUI | Python標準ライブラリの `HTTPServer` と静的HTML/CSS/JavaScript |
+| Codex連携 | Codex CLIからWSL内のPython CLIを実行。MCPとDockerは使用しない |
+| キャッシュ・一時データ | モデル、Qdrant、SQLite、動画フレーム、一時ファイルをWSL仮想ディスク内に保存 |
+
+### 今後の導入候補（Phase 1では未使用）
+
+| 用途 | 候補技術 | 状況 |
+| --- | --- | --- |
+| DOCX処理 | Docling | Phase 2候補。現行の入力対象外 |
+| XLSX処理 | openpyxl | Phase 2候補。現行の入力対象外 |
+| OCR | RapidOCR、必要に応じてTesseract | Phase 2候補。現行では未実装 |
+| 動画音声の文字起こし | faster-whisper | Phase 3候補。現行では未実装 |
+
+## 固定要件
+
+- リポジトリはWSLから参照できるドライブ文字付きのローカルパスに置く。コード、スクリプト、モデル取得キャッシュ、WSL仮想ディスクなどはリポジトリ内の `rag\` の下に置く。入力元だけは指定のWindows共有をWSLへマウントして使う。
+- リポジトリルート直下には `README.md` と `LICENSE` を置き、RAGの実装やデータなどは置かない。
+- Windows GPUドライバー、Microsoft WSL共有カーネル、ディストリビューションの登録情報はOS管理対象とする。WSL内にLinux版NVIDIAドライバーを入れない。
+- Microsoft Store版Ubuntuアプリは追加せず、Ubuntu 24.04.5の専用WSL 2ディストリビューション `RAG-Ubuntu` を `rag\.wsl\RAG-Ubuntu\` に登録する。
+- 既存の `Ubuntu` ディストリビューションは変更しない。
+- Phase 1ではTXT、JPG/JPEG/PNG、MP4/MOV/MKV/AVI/WEBM、PDFと、これらを含むZIPを扱うマルチモーダルRAG検索を対象にする。EmbeddingはJina CLIP v2、保存先は専用WSLのQdrant Server。全形式の保存ベクトルをfloat16に統一する。
+- Docker、MCP、回答生成LLM、DOCX/XLSX、OCR、音声検索は対象外。
+
+## 保存場所
+
+| 内容 | 保存先 |
+| --- | --- |
+| README（この手順書） | リポジトリルートの `README.md` |
+| 実装、CLI、セットアップスクリプト | `rag\` |
+| 同梱テスト入力 | `rag\data\rag-test-data\`（Gitで管理） |
+| 標準の追加入力 | `rag/.env` の `SEARCH_ROOTS` に書いたフォルダー（Git外。例: Windows共有 `\\fileserver\share1\inbox\`、WSL内では `/mnt/share1/inbox/`） |
+| CLIで明示する追加入力 | 任意の読み取り可能なフォルダー。同梱テストデータ以外はGitで管理しない |
+| Ubuntuイメージとチェックサム | `rag\.bootstrap\` |
+| WSL仮想ディスク（Python環境、モデル、pip/HFキャッシュ、Qdrant、作業用一時ファイル） | `rag\.wsl\RAG-Ubuntu\ext4.vhdx` 内の `/home/rag/rag-runtime/` |
+| CLI出力 | JSONを標準出力へ出力。必要な成果物は `rag\output\` に置く |
+
+WSL内のLinuxパスはVHDX内に保存される。VHDXの保存場所もプロジェクトの `rag\.wsl\` 配下である。ベクトルデータベース、キャッシュ、一時ファイルは各PCで再生成し、Gitには含めない。モデルのライセンスはCC BY-NC 4.0で、商用利用できない。
+
+## WSL内の環境設定
+
+アプリは `src/rag_poc/config.py` で保存先を固定する。モデル関連ライブラリを読み込む前に環境変数を設定する。キャッシュと一時ファイルはWSL VHDX内に保存し、Windowsユーザープロファイルなどには置かない。
+
+| 環境変数 | 固定値 | 用途 |
+| --- | --- | --- |
+| `RAG_RUNTIME_DIR` | `/home/rag/rag-runtime` | WSL内の実行データの基準ディレクトリ |
+| `HF_HOME` | `/home/rag/rag-runtime/cache/huggingface` | Hugging Faceのモデル・tokenizer・コードキャッシュ |
+| `TORCH_HOME` | `/home/rag/rag-runtime/cache/torch` | PyTorchキャッシュ |
+| `XDG_CACHE_HOME` | `/home/rag/rag-runtime/cache/xdg` | Linuxアプリ共通キャッシュ |
+| `PIP_CACHE_DIR` | `/home/rag/rag-runtime/cache/pip` | pipパッケージキャッシュ |
+| `TMPDIR` | `/home/rag/rag-runtime/tmp` | PythonやFFmpegなどの一時ファイル |
+| `HF_HUB_OFFLINE` | `1` | 通常実行でHugging Face Hubへ接続せず、準備済みキャッシュを使う |
+
+`prepare-model-cache.py` はモデル準備中だけHubへの接続を許可し、固定版をキャッシュしてから各リポジトリの `main` 参照も固定コミットに合わせる。実際のインデックス・検索では `HF_HUB_OFFLINE=1` が有効になり、オンライン更新によるモデルコードの差し替わりを防ぐ。Qdrantの永続データ、インデックス状態SQLite、動画フレーム、ログも同じ `/home/rag/rag-runtime/` 内に保存する。
+
+## 環境の再構築
+
+環境構築前に、Windows上でWSL 2とCUDA対応のNVIDIAドライバーが利用できることを確認する。Ubuntu、Python依存関係、モデルの取得にはインターネット接続が必要。
+
+Codex CLIからセットアップする場合は、Codex CLIがインストールされ、実行できることも確認する。前提が不足している、または確認できない場合は、セットアップを始めず不足項目を報告する。CodexはWSLやGPUドライバーをインストールしない。WSL内にLinux版GPUドライバーを別途入れない。
+
+動作を確認したOSはWindows 11（OSビルド 10.0.26200.9168）である。確認時はWSL 2.4.10、RTX 3070 8GB、Windowsドライバー 595.95を使用した。
+
+### Codex CLIでの詳細なセットアップ手順
+
+PowerShellでリポジトリのルートを開き、次を実行する。Windows PowerShell 5.1とPowerShell 7の両方でREADMEの日本語を保つため、ファイル読み込みとCodexへの入力をUTF-8にする。README全体がCodexへの入力として渡される。
+
+```powershell
+$OutputEncoding = [System.Text.UTF8Encoding]::new($false)
+Get-Content .\README.md -Raw -Encoding UTF8 | codex exec -C . "READMEの手順に従って環境をセットアップし、スモークテストと同梱テストデータのインデックス作成まで実行してください。前提条件が不足または確認不能なら、インストールや変更をせず停止して報告してください。"
+```
+
+Codexは最初に `wsl.exe --version`、`wsl.exe --status`、`wsl.exe --help` とWindows側の `nvidia-smi` を確認する。`wsl.exe --help` に `--install --from-file`、`--manage`、`--cd` がない場合は停止する。`nvidia-smi` でCUDA 12.8に対応するWindowsドライバー（570.65以上）とGPUを確認できない場合も停止する。WSLやドライバーの導入・更新は行わない。リポジトリの場所がドライブ文字付きのローカルパスでない場合も停止する。すべての前提を確認してから、次のスクリプトを実行する。
+
+```powershell
+$RagRoot = (Resolve-Path .\rag).Path
+& (Join-Path $RagRoot 'scripts\recreate.ps1') -RunSmokeTest
+```
+
+スモークテストが成功した後、同梱のTXT・画像・動画を初期インデックスに登録する。通常の差分更新を使い、既存のQdrantコレクションを消去する `--rebuild` は指定しない。
+
+```powershell
+$RagRoot = (Resolve-Path .\rag).Path
+$DriveLetter = $RagRoot.Substring(0, 1).ToLowerInvariant()
+$RelativePath = $RagRoot.Substring(3).Replace('\', '/')
+$WslRagRoot = "/mnt/$DriveLetter/$RelativePath"
+wsl.exe --distribution RAG-Ubuntu --cd $WslRagRoot --user rag --exec /home/rag/rag-runtime/.venv/bin/python index.py data/rag-test-data
+if ($LASTEXITCODE -ne 0) { throw '同梱テストデータのインデックス作成に失敗しました。' }
+```
+
+この初期インデックスは各PCの `.wsl` 内に生成される。別のPCでは同梱データから新たに作成する。
+
+### セットアップスクリプトの処理
+
+スクリプトは自身の場所から `rag\` を特定する。
+
+```powershell
+$RagRoot = (Resolve-Path .\rag).Path
+& (Join-Path $RagRoot 'scripts\recreate.ps1') -RunSmokeTest
+```
+
+スクリプトは次の処理を行う。
+
+1. WSLが利用可能か確認する。
+2. `RAG-Ubuntu` が未登録の場合、Ubuntu 24.04.5の公式WSLイメージを `rag\.bootstrap\` に取得し、SHA256を照合して `rag\.wsl\RAG-Ubuntu\` にWSL 2として登録する。
+3. 登録済みの場合はWSLの登録先を照合する。登録先がプロジェクト外なら停止し、移動や削除をしない。
+4. WSL内でPython 3.12用venv、FFmpeg、ランタイム用ディレクトリを準備し、固定バージョンのPyTorch CUDA 12.8版と `requirements.lock` を導入する。
+5. `rag/.env` の `SHARE_DEVICES`（UNC）を `SHARE_MOUNTS`（WSL内のマウント先）へマウントし、`/etc/fstab` に起動時マウント設定を追加する。`.env` が無い場合や、`SEARCH_ROOTS`・`EXPLORER_ROOTS` のフォルダーが見つからない場合は停止する。
+6. Jina CLIP v2と内部で使うJina/XLM-Rモデル・補助コードを固定リビジョンで取得し、以後のモデル実行をオフラインキャッシュに固定する。
+7. `RAG-Ubuntu` の既定ユーザーを `rag` にする。
+8. `-RunSmokeTest` が指定された場合、WSL内の一時領域でTXT・画像・動画の登録と検索を行い、テスト用のQdrant/SQLite記録と入力ファイルを削除する。
+
+スクリプトはディストリビューションの登録解除、既存VHDXの削除、既存Ubuntuの変更を行わない。失敗時は表示されたエラーで停止する。登録済みディストリビューションのBasePathが異なる場合は、先にその状態を人が確認する。
+
+Ubuntuイメージは `ubuntu-24.04.5-wsl-amd64.wsl`。SHA256は `bb415d824822c4b878125729af451a5d18fb13d1cf5cbed9a7393ad64ac6039e`。
+
+Python依存関係は `requirements.lock` に固定する。CUDA版PyTorchには `torch==2.11.0+cu128` と `torchvision==0.26.0+cu128` を使う。Jinaの固定カスタムモジュールとの互換性を保つため、Sentence Transformers 3.4.1とTransformers 4.48.3を使う。モデルと補助コードのコミットIDは `model-cache.json` に記録し、セットアップ時にその版を取得する。
+
+モデル、tokenizer、カスタムコードはWSL VHDX内にキャッシュし、実行時にキャッシュ外から追加取得しない。モデルと補助コードのリビジョンは `model-cache.json` で管理する。
+
+## 実行方法
+
+CLIコマンドを実行するPowerShellごとに、リポジトリのルートをカレントディレクトリにしてパス変数を設定する。以下の例はリポジトリの場所とドライブ文字を実行時に取得する。
+
+```powershell
+$RagRoot = (Resolve-Path .\rag).Path
+$DriveLetter = $RagRoot.Substring(0, 1).ToLowerInvariant()
+$RelativePath = $RagRoot.Substring(3).Replace('\', '/')
+$WslRagRoot = "/mnt/$DriveLetter/$RelativePath"
+```
+
+標準の入力先は `rag/.env` の `SEARCH_ROOTS` に書いたフォルダーで、サブフォルダーを含めて登録する。同梱テストデータは `rag\data\rag-test-data\` にあり、必要ならCLIへ明示して登録できる。WSLでは共有を `.env` の `SHARE_MOUNTS`（例: `/mnt/share1`）にマウントする。共有のホスト名・共有名・フォルダー名は公開しないよう `rag/.env`（Git外）に書き、書式は `rag/.env.example` を参照する。共有がマウントされていない場合や対象フォルダーが見つからない場合、RAGは起動せずエラーにする。
+
+### 共有フォルダーエクスプローラーの起動
+
+![リスト表示の例（左にサイドバーのフォルダーツリー、右に名前・更新日時・種類・サイズ・サムネイルの一覧）](docs/images/explorer-list.png)
+
+![3x3グリッド表示の例（フォルダーは中身を並べたサムネイル、動画は場面を並べたサムネイルに名前の帯を重ねる）](docs/images/explorer-grid.png)
+
+![動画プレビューの例（PC。右に操作ボタンの縦列、中央に前後・10秒/30秒送り・再生、下端に自前のシークバー・音量・ウィンドウ表示⇔フルスクリーン）](docs/images/explorer-video.png)
+
+![漫画ビューアーの例（PC・見開き。中央のカードで表示の切り替え、右に操作ボタンの縦列、下にページ数）](docs/images/explorer-comic.png)
+
+#### スマホ（iPhone）の画面
+
+同じLANのスマホからも開け、タップ・スワイプ・長押しで同じ操作ができる。
+
+<img src="docs/images/mobile-grid-portrait.png" width="300" alt="縦持ちの3x3グリッド表示（フォルダーは中身を並べたサムネイル、動画は場面を並べたサムネイル）">
+
+<img src="docs/images/mobile-grid-landscape2.png" width="600" alt="横持ちのグリッド表示（comics・fashionのフォルダー）">
+
+<img src="docs/images/mobile-video-star.png" width="600" alt="横持ちの動画プレビューで★の段階（★・1〜10）を選ぶメニュー"> <img src="docs/images/mobile-comic.png" width="600" alt="横持ちのコミックビュワーで見開き表示">
+
+#### アイコンの説明
+
+**上部メニュー**
+
+| アイコン | 名前 | 働き |
+|:---:|---|---|
+| <img src="docs/images/icons/left_panel_open.svg" width="20" alt=""> | サイドバー | フォルダーツリーを開閉する |
+| <img src="docs/images/icons/arrow_back.svg" width="20" alt=""> | 戻る | 前に見ていた場所へ戻る |
+| <img src="docs/images/icons/content_copy.svg" width="20" alt=""> | 宛先へコピー | 選んだ項目を宛先フォルダーへコピー（長押し・右クリックで宛先の履歴から） |
+| <img src="docs/images/icons/drive_file_move.svg" width="20" alt=""> | 宛先へ移動 | 選んだ項目を宛先フォルダーへ移動（長押し・右クリックで履歴から） |
+| <img src="docs/images/icons/flag.svg" width="20" alt=""> | 宛先にする | 今のフォルダーをコピー・移動の宛先にする |
+| <img src="docs/images/icons/search.svg" width="20" alt=""> | 検索 | ファイル名・内容で探すモーダルを開く |
+| <img src="docs/images/icons/star.svg" width="20" alt=""> | ★一覧 | ★・1〜10の段階ごとの一覧、全ファイル一覧（ALL）を開く |
+| <img src="docs/images/icons/bookmark.svg" width="20" alt=""> | ブックマーク | 今の場所を保存する・保存した場所へ移る |
+| <img src="docs/images/icons/delete.svg" width="20" alt=""> | 削除 | 選んだ項目を削除（長押し・右クリックで今のフォルダーごと） |
+| <img src="docs/images/icons/view_list.svg" width="20" alt=""> | 表示タイプ | リスト→2x2→3x3グリッドの順に切り替える（アイコンは今の表示に合わせて変わる） |
+| <img src="docs/images/icons/more_vert.svg" width="20" alt=""> | メニュー | 同期・RAG登録・修復・長い動画の分割・設定 |
+
+**行の︙メニュー（PCは右クリックでも開く）**
+
+| アイコン | 名前 | 働き |
+|:---:|---|---|
+| <img src="docs/images/icons/content_copy.svg" width="20" alt=""> <img src="docs/images/icons/drive_file_move.svg" width="20" alt=""> | 宛先へコピー／移動 | その項目だけをコピー・移動 |
+| <img src="docs/images/icons/delete.svg" width="20" alt=""> | 削除 | その項目を削除 |
+| <img src="docs/images/icons/edit.svg" width="20" alt=""> | リネーム | 名前を変える |
+| <img src="docs/images/icons/image_search.svg" width="20" alt=""> | 似たものを検索 | 中身が似たファイルを探す（RAG登録時） |
+| <img src="docs/images/icons/folder_open.svg" width="20" alt=""> | 所在フォルダーを開く | 検索結果・★一覧から、そのファイルのある場所へ移る |
+| <img src="docs/images/icons/create_new_folder.svg" width="20" alt=""> | フォルダーを追加 | そのフォルダーの中に新しいフォルダーを作る |
+| <img src="docs/images/icons/open_in_new.svg" width="20" alt=""> | エクスプローラーで開く | PCのWindowsエクスプローラーで開く |
+| <img src="docs/images/icons/info.svg" width="20" alt=""> | 詳細 | 場所・種類・サイズ・更新日時など（フォルダーは中身の件数・合計サイズ） |
+| <img src="docs/images/icons/build.svg" width="20" alt=""> | 修復 | 再生できない動画を直す |
+
+**動画プレビュー**
+
+| アイコン | 名前 | 働き |
+|:---:|---|---|
+| <img src="docs/images/icons/close.svg" width="20" alt=""> | 閉じる | 一覧へ戻る |
+| <img src="docs/images/icons/delete.svg" width="20" alt=""> <img src="docs/images/icons/edit.svg" width="20" alt=""> <img src="docs/images/icons/star.svg" width="20" alt=""> <img src="docs/images/icons/content_copy.svg" width="20" alt=""> <img src="docs/images/icons/drive_file_move.svg" width="20" alt=""> <img src="docs/images/icons/info.svg" width="20" alt=""> | 削除・リネーム・★・コピー・移動・詳細 | 見ているファイルをその場で操作する |
+| <img src="docs/images/icons/skip_previous.svg" width="20" alt=""> <img src="docs/images/icons/skip_next.svg" width="20" alt=""> | 前へ／次へ | 同じフォルダーの前後のファイルへ |
+| <img src="docs/images/icons/replay_10.svg" width="20" alt=""> <img src="docs/images/icons/forward_10.svg" width="20" alt=""> <img src="docs/images/icons/replay_30.svg" width="20" alt=""> <img src="docs/images/icons/forward_30.svg" width="20" alt=""> | 戻す／進める | 10秒・30秒ずつ戻す・進める |
+| <img src="docs/images/icons/play_arrow_fill.svg" width="20" alt=""> | 再生／一時停止 | 再生と一時停止を切り替える |
+| <img src="docs/images/icons/repeat.svg" width="20" alt=""> | 連続再生 | 終わったら次へ進むのをON/OFF |
+| <img src="docs/images/icons/repeat_one.svg" width="20" alt=""> <img src="docs/images/icons/playlist_play.svg" width="20" alt=""> <img src="docs/images/icons/shuffle.svg" width="20" alt=""> | 連続再生の切り替え | このコンテンツ／全体／ランダムを切り替える |
+| 1x | 再生速度 | 速度をメニューから選ぶ |
+| <img src="docs/images/icons/picture_in_picture_alt.svg" width="20" alt=""> | ピクチャーインピクチャー | 小窓で再生する |
+| <img src="docs/images/icons/volume_up.svg" width="20" alt=""> | ミュート・音量 | 音を消す・横のスライダーで音量を変える（PC） |
+| <img src="docs/images/icons/fullscreen_exit.svg" width="20" alt=""> <img src="docs/images/icons/fullscreen.svg" width="20" alt=""> | ウィンドウ表示／フルスクリーン | プレビューを開いたまま表示を切り替える（PC） |
+
+**コミックビュワー**
+
+| アイコン | 名前 | 働き |
+|:---:|---|---|
+| <img src="docs/images/icons/menu_book.svg" width="20" alt=""> | 見開き／シングル | 2ページ並べるか1ページずつかを切り替える |
+| <img src="docs/images/icons/fit_page_height.svg" width="20" alt=""> | 横／縦フィット | ページを画面の幅・高さに合わせる |
+| <img src="docs/images/icons/view_week.svg" width="20" alt=""> | ページ選択 | ページの一覧から飛ぶ |
+| <img src="docs/images/icons/grid_on.svg" width="20" alt=""> | タップエリア設定 | 画面のどこを押すとページをめくるかを決める |
+| <img src="docs/images/icons/fullscreen.svg" width="20" alt=""> | フルスクリーン／普通 | 表示を切り替える |
+| <img src="docs/images/icons/skip_previous.svg" width="20" alt=""> <img src="docs/images/icons/skip_next.svg" width="20" alt=""> | 前／次のコンテンツ | 前後の書庫・画像フォルダーへ |
+| <img src="docs/images/icons/close.svg" width="20" alt=""> ほか右の縦列 | 閉じる・削除・リネーム・★・コピー・移動・詳細 | 動画プレビューと同じ |
+
+RAG検索とは別に動く、共有フォルダーの閲覧・操作画面。`rag/.env` の `EXPLORER_ROOTS`（未設定なら `SEARCH_ROOTS`）に書いたフォルダーがその順にルート直下に並ぶ。一覧・操作・ファイル名検索はPython標準ライブラリだけで動き、モデルとQdrantは内容検索・RAG登録を初めて使ったときに起動する。
+
+一覧はファイル台帳（`/home/rag/rag-runtime/file_ledger.sqlite3`、`scripts/update-ledger.py` で作成）から作る。台帳にないファイル（台帳更新後に増えたもの）や空のフォルダーは表示されない。削除・コピー・リネームは実ファイルと台帳（files・videos・scenes）の両方に反映する。途中で失敗した場合も、実際に消えた分・複製できた分を台帳に反映して、実ファイルとずれないようにする。台帳の場所は `explorer_server.py --ledger` で変えられる。
+
+```powershell
+& .\rag\scripts\start-explorer.ps1
+```
+
+既定のURLは `http://localhost:8766/`。ポートは `-Port` で変えられる。
+
+- シングルクリックでフォルダーへ移動し、ファイルは新しいタブで開く（画像・動画・PDFは表示し、それ以外はダウンロード）
+- チェックした項目は、上部メニューから削除またはコピーし、貼り付け先のフォルダーでペーストする
+- 各行の︙からは、その1件のコピー・削除・リネームができる
+- 削除はゴミ箱を通さない完全削除。同じ名前があるときは「名前 (2)」で貼り付ける
+- 共有フォルダー自体は削除もリネームもできず、ルート階層には貼り付けられない
+- 各ファイルの先頭の★は、RAG検索の★（`/home/rag/rag-runtime/ui_stars.json`）と共有する。ZIP内の★と、共有フォルダー外や台帳にないファイルの★は表示しない（保存ファイルには残る）
+- ★を押すと ☆（解除）・★・1〜10 のメニューが出て、選んだ段階にする（一覧・動画画像プレビュー・漫画ビューアー共通。今の段階に✔、外側タップ・Escで何もせず閉じる）。1〜10は色分けした丸の数字で出す。段階は★の記録の `level`（0＝★、1〜10）に保存し、段階のない古い★は★として扱う。★列で並べ替えると ☆<★<1<…<10 の順
+- 上部の★を押すと「★・1〜10・ALL」を選べる。★・数字はその段階のファイルだけを★を付けた新しい順に、ALLは共有フォルダー内の全ファイルをフォルダーを挟まず1階層に（名前順・所在フォルダー付き）表示する。選択中の★や数字をもう一度押すと絞り込みを解除し、元のフォルダーへ戻る
+- リスト表示では「種類」列（MP4・TXT・ZIP・PDF・JPGなど拡張子の大文字、フォルダー・共有フォルダー、拡張子なしはファイル）を出し、見出しで並べ替えられる。PCとスマホ横持ちだけで、スマホ縦持ち・グリッドでは出さない
+- リストのサムネイル列の見出しを押すと、x1からx3まで0.25倍ずつ切り替わり、その後は各行の2×2、3×3、x1の順に切り替わる。2×2・3×3はx3の大きさで、動画・書庫はコマ・ページを分割表示する。設定はブラウザーに保存する
+- パンくずをダブルクリック（スマホはダブルタップ）するとパスの入力欄になり、Enterでそのパスへ移動する（ファイルなら所在フォルダーへ移動して強調）。共有フォルダー名から（`media/sub/a.mp4`）、Linuxの実パス（`/mnt/share2/media/sub/a.mp4`）、UNC（`\ホスト\共有名\残り` は `/mnt/共有名/残り` として扱う）を受け付け、前後の引用符・空白は取り除く。Esc・入力欄の外のクリックで戻る
+- スマホでページ端のバウンスが終わったら、ページの位置を正規の範囲へ戻して上部メニューのタップ判定を直す
+- スマホは一覧の一番上から下へ画面の高さの1/4以上引っ張ると、リロードアイコンの縁を白い線が0.6秒かけて一周し、一周し終えてから離すとページ全体を再読み込みする（途中で離す・1/4より上へ戻すと更新しない）。引いてできたすき間にリロードアイコンを出す（ビュワー・ダイアログを開いている間、行をつかんでいる間、サイドバーの中を引いたときは無効）
+- ダイアログ（詳細・検索・設定・名前入力・宛先選びなど）を開いている間は、下の一覧をスクロールさせない（ダイアログの中はスクロールできる）
+- スマホの動画プレビューは、拡大していないときはスワイプで画面が動かない（ピンチ拡大と拡大中の移動はできる）
+- PCの動画プレビューも標準の操作バーを使わず、下端に自前のシークバー（経過・残り時間）・ミュート・音量スライダー・ウィンドウ表示⇔フルスクリーンの切り替えを出す（他のボタンと一緒にマウス停止で消える）。開くとページ全体のフルスクリーンになり、切り替えボタンでプレビューを閉じずにウィンドウ表示へ、もう一度押すとフルスクリーンへ戻る（Esc・✖はどちらでもプレビューを閉じる）。動画のクリックで再生／一時停止、ピクチャーインピクチャーは左上のボタン（PiP中にフルスクリーンが解けてもプレビューは閉じず、PiPから戻すとPiP前のフルスクリーン／ウィンドウ表示に戻す。ブラウザーがフルスクリーンにさせないときはウィンドウ表示）、再生速度は左上の速度ボタン
+- 動画プレビューの中央に、⟲10・⟲30・再生・⟳10・⟳30 を出す（スマホは上段 ⟲10・再生・⟳10、下段 ⟲30・⟳30。PCは ⟲10/⟲30 と ⟳10/⟳30 を縦に並べ、再生と⏮⏭は上下中央）。PCは←→・A/Dとマウスの戻る・進むボタンで30秒戻す・進め、Shift+←→・Shift+A/Dで前後の動画へ移る（画像は←→・A/Dでも前後）。PCの動画はスペースで再生／一時停止、↑↓とホイールで音量を5%ずつ上げ下げ（上げるとミュート解除、音量を画面上部に表示）。プレビュー表示中はTabでフォーカスを動かさない。PCの画像プレビューとコミックビュワーはCtrl＋ホイールでマウス位置を中心に等倍〜4倍で拡大縮小（画像プレビューは拡大中に左ドラッグで移動、前後の画像・閉じると等倍）
+- 削除ボタンを長押し（約0.5秒。PCは右クリック）すると、確認のうえ今いるフォルダーを中身ごと削除して親フォルダーへ移る（共有フォルダー自体・最上位・★/ALL/検索の表示中は削除しない）
+- PCは一覧の行を中クリック（ホイールボタン）すると新しいタブで開く（フォルダーはそのフォルダー、画像・動画・書庫は所在フォルダーでエクスプローラーのビュワー、他はファイル本体）。今のタブではその行を強調するだけ
+- ★の隣のブックマークボタンで、今のフォルダー・選択・強調を記録して後から再現できる。強調項目（無ければ最初の選択項目）まで一覧をスクロールする（先頭の「新規追加」、以降は新しい順で10件分の高さ。保存はブラウザーのlocalStorageで、端末・ブラウザーごと）。右クリック（スマホは長押し）で名前の変更・削除
+- 削除・旗・移動のアイコンは、スマホは長押し、PCは右クリックで別の操作になる（アイコンが薄いときも使える）
+- フォルダーの︙メニュー、一覧の項目が無いところの右クリック（今のフォルダーが対象）、サイドバーの右クリックで「フォルダーを追加」（名前入力、作成後は移動せず強調）。︙メニューと空き部分では「フォルダーを開く」でPCのWindowsエクスプローラーで開く（スマホから押してもPC側で開く）。★/ALL/検索表示と共有フォルダー一覧の空き部分では押せない
+- サイドバーの右クリック「フォルダーを削除」、一覧の空き部分の右クリック「このフォルダーを削除」で、確認してフォルダーを中身ごと削除する（共有フォルダー自体は不可）。今開いているフォルダー（またはその中）を消したら親へ移る
+- コピー・移動のアイコン（上部・各行の︙・動画プレビュー・コミックビュワー）の長押し・右クリックは、選んだフォルダーを宛先にしてそこへコピー・移動する。メニューの先頭の「📁 フォルダーから選ぶ…」でサイドバーと同じツリーをモーダルで出して選べ（外側・Esc・✖で何もせず閉じる）、その下に宛先の履歴が並ぶ。選んだフォルダーは宛先の履歴に残る（履歴はブラウザーのlocalStorageで端末ごと）
+- 旗ボタンを長押し（PCは右クリック）すると、これまで宛先にしたフォルダー（新しい順・最大10件・重複なし）から選んで宛先にできる。無くなったフォルダーは選んだときに履歴から外す
+- サイドバーのフォルダーを右クリック（スマホは約0.5秒の長押し）すると「宛先にする／宛先を解除」「フォルダーを追加」「名前を変更」「フォルダーを削除」を選べる
+- サイドバーのツリーはページを開くたびに全部閉じた状態から始め、今いるフォルダーまでの親とそのフォルダー自身だけを開く（別のフォルダーへ移っても開いているものは閉じない）
+- URLに場所（#以降）もビュワーの指定も無く開いたとき（ホーム画面のアイコンなど）は、最後に表示していた場所（フォルダー・★/ALL・検索結果）を開いてスクロール位置も戻す。ビュワーは戻さない。保存したフォルダーが無くなっていれば普通に開く（保存はブラウザーのlocalStorageで端末ごと）
+- 動画・画像プレビューと漫画ビューアーの情報ボタン（ⓘ）で、ファイルの詳細（場所・実パス・種類・サイズ・更新日時・★、動画は入れ物・長さ・映像と音声のコーデックなど、画像は形式・縦横サイズ、書庫はページ数）を出す。押したときにffprobeなどで調べる。一覧の︙・右クリックのⓘはフォルダー・共有フォルダーにも出し、場所・実パス・種類・更新日時と、台帳から数えた配下のファイル数・フォルダー数・合計サイズ（サムネイル置き場は除く）を出す
+- 動画プレビュー左上の速度ボタン（1xなど）で再生速度を 0.5x・1x・1.5x・2x から選べる（端末に保存し、次の動画・次回も同じ速度）
+- 動画プレビューの左上で連続再生をON/OFFし、ONのときは「この動画を連続再生→全体を連続再生→全体をランダム再生」を切り替えられる（設定は端末に保存）。全体は今の一覧の動画（⏮⏭と同じ並び）で、最後まで行くと最初へ戻る。ランダムは一巡するまで同じ動画を出さず、一巡ごとに混ぜ直す
+- 削除するとそのファイル（フォルダーなら配下）の★を外し、リネームすると★も新しいパスへ移す。コピーでは★を複製しない
+- スマホ幅では「★・□・名前・︙」だけを表示し、名前の下に更新日時とサイズを出す
+- 上部の⋮の「設定」でテーマを「システム（OSの設定に従う）・ライト・ダーク」から選べる。選ぶとすぐ切り替わり、ブラウザーのlocalStorageに端末・ブラウザーごとに保存する（既定はシステム。スマホの縦持ちでは⋮を出さないので、横持ちで変える）
+- 「設定」の「サムネイルにファイル名を表示」をONにすると、2x2・3x3グリッドのサムネイルのあるファイルにもフォルダーと同じ半透明の帯で名前（最大2行）を重ねる（右下の種類アイコンは帯の中のアイコンに置き換わる）。既定はOFFで、テーマと同じくブラウザーごとに保存する
+
+#### エクスプローラーの検索（ファイル名＋内容）
+
+上部の虫眼鏡ボタンで検索のモーダルを開いて入力すると、ファイル名検索と内容検索（エクスプローラー専用RAG）を同時に行い、結果をいつもの一覧に表示する。旧RAG（`ui_server.py`・`index.py`）とは別のQdrantコレクション `explorer_multimodal` と登録状態DB `/home/rag/rag-runtime/explorer_rag.sqlite3` を使い、旧RAGのコードには依存しない。
+
+- 範囲はモーダルの切り替えで「このフォルダー」（今のフォルダー配下、既定）と「全体」（全共有フォルダー）を選び、Enterか検索ボタンで検索する（外側・Esc・✖で何もせず閉じる）。モーダルには最後に検索した言葉と範囲が入っている（ブラウザーのlocalStorageで端末ごと）
+- 検索結果の表示中はパンくずが「検索: 言葉（範囲）✖」（類似検索は「似たもの: 見本（範囲）✖」）になる。言葉を押すと検索のモーダル、ダブルクリック（ダブルタップ）でパス入力欄、✖で検索をやめて検索前のフォルダーへ戻る
+- 検索先はフォルダーツリー、このフォルダー、最近使った検索先100件から選べる。検索モーダルではPCから見本を複数選択・ドロップでき、折りたたみ欄で🗝️付きファイルの利用と類似度のしきい値を指定できる。🗝️は★の段階と同じメニューで選び、同じファイルに付けられるマークは1つだけ。キーワードも指定すると名前または内容が一致した類似ファイルに絞る
+- 「類似ファイルをグループ表示」の最新結果はブラウザーに保存する。パンくずの「類似グループ ✖」で開いている結果が分かり、再読み込み・履歴・ブラウザーのブックマークから `#similar-groups` の結果を再検索せず開ける。✖で検索前の一覧へ戻る
+- 結果の上部のタブで「すべて／ファイル名／内容」を切り替える。「すべて」はファイル名一致を今の並べ替えで先頭に、内容一致をスコア順で後に並べる。列見出しで並べ替えると区別なくその列で並ぶ
+- ファイル名検索はファイルとフォルダーが対象で、空白区切りのAND部分一致。大文字小文字・全角半角・ひらがなカタカナを区別しない。所在フォルダー（範囲からの相対パス）を名前の下に出し、一致部分を強調する。1000件を超えると打ち切る
+- 内容検索はファイル単位にまとめ、一致度と一致した位置を名前の下に出す。動画は一致した時刻から再生し、書庫（ZIP・RAR・7z）とPDFは一致したページから開く。書庫内のTXT・PDF・動画で一致した場合は書庫を開く
+- 各行の︙（PCは右クリックでも開く）に「似たものを検索」と、検索結果・★一覧では「所在フォルダーを開く」がある。検索結果の上でも削除・コピー・移動・リネーム・★はいつもどおり使える
+- ⋮メニューの「同期」はRAG対象の既存ファイルの大きさ・更新日時も確認し、同期で追加・更新・削除されたファイルだけを自動でRAGに反映する。「RAG登録」は台帳全体と登録状態を照合するため、既存台帳の未登録ファイルもまとめて登録できる
+- RAG登録はエクスプローラーとは別のプロセス（`rag/explorer_rag_worker.py`）で動くので、エクスプローラーを再起動・停止しても最後まで続く。二重起動はロックファイル、進み具合と結果は状態JSON（どちらも `/home/rag/rag-runtime/` の `explorer_rag_index.lock` / `explorer_rag_index.json`）で受け渡し、ログは `/home/rag/rag-runtime/logs/explorer-rag-index.log` に出る。登録は1ファイルごとに確定するので、途中で止まっても次のRAG登録で続きから進む
+- 登録対象はTXT・画像（JPG・PNG・GIF・WebP・BMP）・動画・PDF・書庫。書庫は漫画ビュワーと同じページ順で画像を登録し、ZIP・RARの中のTXT・PDF・動画も登録する
+- Qdrantのポイントは内容ID（大きさと先頭・中央・末尾から計算）だけを持ち、パスは登録状態DBで引く。削除・移動・リネーム・コピーは登録状態DBの書き換えだけで済み、再ベクトル化しない。同じ内容のファイルはベクトルを共有し、どこからも参照されなくなった内容は次のRAG登録で消す
+- 同期からの登録に失敗したファイルは次の同期で再試行する。手動登録に失敗したファイルは次の「RAG登録」で再試行する。モデル・Qdrantを使えないときはファイル名検索だけ表示し、内容タブにエラーを出す
+- 登録状態DBの場所は `explorer_server.py --rag-state` で変えられる
+- 内容検索のモデルは `rag_poc.config` を読むため、`rag/.env` の `SEARCH_ROOTS` の共有がマウントされている必要がある（旧RAGを消すときにこの確認を外す）
+
+LAN内のスマホなどから開く場合は、管理者のPowerShellで次を一度実行する。LANのIPの `8766` をWSLのlocalhostへ転送し、同じサブネットからの受信だけを許可する。認証はないため、信頼できるLANでのみ使う。
+
+```powershell
+& .\rag\scripts\enable-lan-explorer.ps1            # LANのIPは自動で選ぶ（-ListenAddressで指定も可）
+& .\rag\scripts\enable-lan-explorer.ps1 -Remove    # 解除
+```
+
+## 実装ファイル
+
+- `src/rag_poc/`: Embedding、ファイル分割、動画処理、Qdrant操作
+- `requirements.txt`: 直接依存関係の許容範囲
+- `requirements.lock`: この再現対象環境で解決済みのPython全依存バージョン
+- `model-cache.json`: モデル・tokenizer・カスタムコードの固定リビジョン
+- `src/rag_poc/archive.py`: ZIPの検査と一時展開
+- `src/rag_poc/pdf.py`: PDFのページ画像化と一時画像の解放
+- `tests/test_video.py`: 動画末尾の時刻補正、重複排除、本来の抽出エラーを確認する隔離テスト
+- `explorer_server.py`・`explorer/`: RAG検索とは独立した共有フォルダーエクスプローラー
+- `tests/test_explorer.py`: エクスプローラーの一覧・削除・コピー・リネームと共有フォルダー外への操作拒否を確認するテスト
+- `src/rag_poc/explorer_rag/`: エクスプローラー専用RAG（`state.py` 登録状態DB、`names.py` ファイル名検索、`indexer.py` 台帳ベースの差分登録、`search.py` 内容・類似検索、`store.py` Qdrantコレクション、`embedder.py` モデルの共有、`job.py` 登録プロセスの起動と状態の受け渡し）
+- `explorer_rag_worker.py`: エクスプローラーから起動されるRAG登録プロセス（内部用）
+- `tests/test_explorer_rag.py`: ファイル名の正規化・範囲、操作の追従、差分登録・掃除、内容検索のまとめを確認するテスト（モデル・Qdrantは代替）
+
+ZIP・PDF・動画の隔離テストはリポジトリルートから `python -B -m unittest discover -s rag/tests -v` で実行する。Python標準ライブラリのみを使い、テスト用ファイルは `rag/output/` の一時ディレクトリ内で作成・削除する。このコマンドの `python` はWindows側のPythonでも実行でき、モデルやQdrantへ接続しない。
+
+実モデル・CUDA・Qdrantを使う動作確認では、Windows側の `python` ではなく、専用WSL内の `/home/rag/rag-runtime/.venv/bin/python` を使う。Windows側にPyTorchやQdrantの依存関係がないことは、WSLでの実環境テストを省く理由にはならない。既存のPhase 1スモークテストはTXT・画像・動画を確認する。ZIPの実環境確認では、ZIP登録後にテキスト・画像・動画の各検索と画面プレビューを個別に確認する。
+
+既存のスモークテストは次のコマンドで専用WSL内から実行する。
+
+```powershell
+wsl.exe --distribution RAG-Ubuntu --cd $WslRagRoot --user rag --exec /home/rag/rag-runtime/.venv/bin/python scripts/smoke-test.py
+```
+
+セットアップスクリプトは次の順で動く。
+
+| スクリプト | 実行場所・役割 |
+| --- | --- |
+| `scripts/recreate.ps1` | Windows PowerShellから実行する入口。WSLの存在を確認し、Ubuntu未登録ならイメージのSHA256を検証して `rag\.wsl\` に登録する。登録済みならBasePathが指定場所か検査し、違えば停止する。続けてWSL構築スクリプトを呼び、既定ユーザーを `rag` にする。 |
+| `scripts/setup-wsl.sh` | 専用WSL内でrootとして実行。Windows共有をマウントして起動時設定し、Python 3.12 venv、FFmpeg、`rag` ユーザー、ランタイム用ディレクトリを準備する。pip、CUDA 12.8版PyTorch、`requirements.lock` の依存、モデルキャッシュ、Qdrant Server、既存DBのfloat16移行まで実行する。 |
+| `scripts/prepare-model-cache.py` | `model-cache.json` の4つの固定コミットを読み、推論に必要なチェックポイント、tokenizer、カスタムコードをHFキャッシュに取得する。不要なONNX配布物は取得しない。 |
+| `scripts/smoke-test.py` | `-RunSmokeTest` のとき実行。一時TXT・画像・動画で登録と各種検索、動画時刻を確認し、自分が作成したファイルとQdrant/SQLite記録を削除する。 |
+| `scripts/prepare-qdrant-server.py` | Serverを配置・起動して旧Local DBをfloat16へ移行する。`--start-only` は配置済みServerの起動だけを行う。 |
+
+依存関係を意図して更新するときは、変更した `requirements.txt` と、対象環境で生成し直した `requirements.lock` を一緒に保存する。通常の再構築ではlockファイルを直接使用する。
+
+## 実運用に向けた課題
+
+- Jina CLIP v2のライセンスはCC BY-NC 4.0で、商用利用できない。商用運用では利用条件に合うモデルを選ぶ。検索精度も検証し直す。
+- UIサーバーには認証・認可がなく、既定では `127.0.0.1` のみで待ち受ける。ネットワークから利用する場合は、アクセス制御を設け、検索結果とプレビュー対象のファイルを利用者ごとに保護する。
+- Qdrant、SQLite、モデルキャッシュなどの実行データは各PCのWSL仮想ディスク内に保存し、Gitでは管理しない。データの保持期間と削除方法、バックアップと復元の手順を決める。
+- ログは出力する。稼働監視、エラー通知、ログの保存期間は未設定である。障害を検知して復旧する手順を決める。
+
+## ライセンス
+
+リポジトリの `LICENSE` は、このプロジェクトで作成したソースコードと文書を対象とするMITライセンスである。第三者素材には個別のライセンスや権利条件が適用され、MITライセンスの対象には含めない。Jina CLIP v2、Python依存ライブラリ、テストデータ、画面キャプチャなどが該当する。Jina CLIP v2はCC BY-NC 4.0で、商用利用できない。
+
+エクスプローラーの画面アイコンは、Googleの [Material Symbols](https://github.com/google/material-design-icons)（Rounded・太さ400、`@material-symbols/svg-400` 0.49.0、Apache License 2.0）のSVGパスを `rag/explorer/icons.js` に埋め込んで使っている。
+
+## 参照元
+
+- [Ubuntu 24.04 WSLイメージ](https://releases.ubuntu.com/noble/)
+- [Microsoft WSL基本コマンド](https://learn.microsoft.com/en-us/windows/wsl/basic-commands)
+- [NVIDIA CUDA on WSLガイド](https://docs.nvidia.com/cuda/wsl-user-guide/)
+- [CUDA 12.8のドライバー要件](https://docs.nvidia.com/cuda/archive/12.8.0/cuda-toolkit-release-notes/)
+- [PyTorch公式インストール案内](https://docs.pytorch.org/get-started/locally/)
+- [Sentence Transformers 3.4.1の依存定義](https://github.com/UKPLab/sentence-transformers/blob/v3.4.1/pyproject.toml)
+- [Jina CLIP v2モデルカードとライセンス](https://huggingface.co/jinaai/jina-clip-v2)
+- [pypdfium2公式API・ページ描画とスレッド制約](https://pypdfium2.readthedocs.io/en/stable/python_api.html)
