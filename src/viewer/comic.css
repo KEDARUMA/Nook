@@ -1,0 +1,350 @@
+/* PCのコミックビュワー: 入れ物自体は配置に関わらない（中のボタンはビュワー基準で配置する）。 */
+.comic-desktop {
+  display: contents;
+}
+
+.comic-desktop[hidden],
+.comic-menu[hidden] {
+  display: none;
+}
+
+/* コミックビュワー: 中央カード（見開き・フィット・タップエリア設定・フルスクリーン）。
+   左右中央のまま、⏮⏭の行（スマホは高さ44px・中心が50%−34px）のすぐ下に置く（PCは後ろの指定で位置を変える）。 */
+.comic-card {
+  position: absolute;
+  top: 50%;
+  left: 50%;
+  z-index: 1;
+  display: flex;
+  gap: 12px;
+  padding: 16px;
+  border-radius: 16px;
+  background: rgba(0, 0, 0, 0.55);
+  transform: translateX(-50%);
+}
+
+.comic-card .overlay-button {
+  width: 60px;
+  height: 60px;
+}
+
+.comic-card .overlay-button .overlay-icon {
+  width: 40px;
+  height: 40px;
+}
+
+.comic-card .overlay-button[aria-pressed="true"] {
+  color: var(--accent);
+}
+
+.comic-desktop .star-toggle[aria-pressed="true"] {
+  color: var(--star);
+}
+
+/* 展開中はアイコンを消していても「展開中…」を見せる。 */
+.media-overlay.comic-overlay.comic-loading .comic-counter {
+  opacity: 1;
+}
+
+/* ===== PC（マウス操作）だけの大きさ・配置 ===== */
+@media (pointer: fine) {
+  /* 上部メニューのアイコンは40px（丸なし）。 */
+  .toolbar .icon-tool,
+  .toolbar .icon-tool .overlay-icon {
+    width: 40px;
+    height: 40px;
+  }
+
+  /* プレビューの縦並び: 丸60px・アイコン40px、画面の上端・右端から8px。✖の下も他と同じ間隔に詰める。 */
+  .overlay-actions {
+    top: 8px;
+    right: 8px;
+  }
+
+  .overlay-actions .overlay-close {
+    margin-bottom: 0;
+  }
+
+  /* 連続再生は上の余白をなくして画面の左上角に寄せる（後ろにある共通の指定より優先する）。 */
+  .media-overlay .overlay-autoplay {
+    top: 4px;
+    left: 4px;
+  }
+
+  .overlay-actions .overlay-button {
+    width: 60px;
+    height: 60px;
+  }
+
+  .overlay-actions .overlay-icon {
+    width: 40px;
+    height: 40px;
+  }
+
+  /* 前・次: アイコン78px、画面の縦中央で左右端から8px。 */
+  .overlay-nav {
+    width: 86px;
+    height: 86px;
+  }
+
+  .overlay-nav .overlay-icon {
+    width: 78px;
+    height: 78px;
+  }
+
+  .overlay-nav-prev {
+    left: 8px;
+    transform: translateY(-50%);
+  }
+
+  /* 右は縦並び（上端8px＋丸60px×7＋間隔3px×6＋✖の下13px≒459px）の下に重ならないようにする。 */
+  .overlay-nav-next {
+    top: max(50%, 513px);
+    right: 8px;
+    left: auto;
+    transform: translateY(-50%);
+  }
+
+  /* PC: 再生操作はアイコン78px。⟲10の下に⟲30、⟳10の下に⟳30を縦に並べ、▶は2段の真ん中の高さに置く。 */
+  .media-overlay.has-video .overlay-playback {
+    column-gap: 79px;
+    row-gap: 12px;
+  }
+
+  #overlay-back10 {
+    grid-area: 1 / 1;
+  }
+
+  #overlay-back30 {
+    grid-area: 2 / 1;
+  }
+
+  #overlay-play {
+    grid-area: 1 / 2 / 3 / 3;
+    align-self: center;
+  }
+
+  #overlay-forward10 {
+    grid-area: 1 / 3;
+  }
+
+  #overlay-forward30 {
+    grid-area: 2 / 3;
+  }
+
+  /* 動画のときは⏮⏭を▶と同じ画面の上下中央で、再生操作の両端へ並べる（中心から (86px＋間隔79px)×2 ずらす）。 */
+  .media-overlay.has-video .overlay-nav-prev,
+  .media-overlay.has-video .overlay-nav-next,
+  .media-overlay.has-generic .overlay-nav-prev,
+  .media-overlay.has-generic .overlay-nav-next,
+  .media-overlay.comic-overlay .overlay-nav-prev,
+  .media-overlay.comic-overlay .overlay-nav-next {
+    top: 50%;
+    right: auto;
+    left: 50%;
+  }
+
+  .media-overlay.has-video .overlay-nav-prev,
+  .media-overlay.has-generic .overlay-nav-prev,
+  .media-overlay.comic-overlay .overlay-nav-prev {
+    transform: translate(calc(-50% - 330px), -50%);
+  }
+
+  .media-overlay.has-video .overlay-nav-next,
+  .media-overlay.has-generic .overlay-nav-next,
+  .media-overlay.comic-overlay .overlay-nav-next {
+    transform: translate(calc(-50% + 330px), -50%);
+  }
+
+  /* PCのコミックビュワー: 中央カードはメニューエリアのクリックでだけ出す（マウスを動かして出るのは縦一列・左上・⏮⏭）。
+     ⏮⏭と同じ高さ（上下中央）で、左右の⏮⏭の間に収める。 */
+  .media-overlay.comic-overlay:not(.comic-card-open) .comic-card {
+    opacity: 0;
+    pointer-events: none;
+  }
+
+  .comic-card {
+    top: 50%;
+    transform: translate(-50%, -50%);
+  }
+
+  .overlay-play-button {
+    width: 86px;
+    height: 86px;
+  }
+
+  .overlay-play-button .overlay-icon {
+    width: 78px;
+    height: 78px;
+  }
+}
+
+/* スマホ・タブレットのコミックビュワー: 中央カードのボタンは縦並びと同じ丸44px・アイコン30px、収まらなければ折り返す。 */
+@media (pointer: coarse) {
+  .comic-card {
+    flex-wrap: wrap;
+    justify-content: center;
+    gap: 8px;
+    padding: 12px;
+    width: max-content;
+    max-width: calc(100vw - 32px);
+  }
+
+  .comic-card .overlay-button {
+    width: 44px;
+    height: 44px;
+  }
+
+  .comic-card .overlay-button .overlay-icon {
+    width: 30px;
+    height: 30px;
+  }
+}
+
+/* 縦フィット: 高さいっぱいに広げ、はみ出した左右はドラッグで動かす（枠より狭ければ左右中央）。 */
+.comic-pages:not(.fit-width) .comic-stage {
+  width: max-content;
+}
+
+.comic-pages:not(.fit-width) img,
+.comic-pages.spread:not(.fit-width) img {
+  flex: none;
+  width: auto;
+  height: 100%;
+}
+
+/* 横フィットは幅いっぱい（見開きは2ページで幅を分ける）。 */
+.comic-pages.fit-width .comic-stage {
+  width: 100%;
+}
+
+/* ページ選択: 黒背景で全面に重ね、小さい画像を1列に並べる。 */
+.comic-picker {
+  position: absolute;
+  inset: 0;
+  z-index: 3;
+  background: #000;
+  color: #fff;
+}
+
+.comic-picker[hidden] {
+  display: none;
+}
+
+/* 左上: 今のページ / 全ページ数（スクロールしても動かない）。 */
+.comic-picker-count {
+  position: absolute;
+  top: calc(env(safe-area-inset-top, 0px) + 12px);
+  left: calc(env(safe-area-inset-left, 0px) + 12px);
+  z-index: 1;
+  padding: 4px 12px;
+  border-radius: 12px;
+  background: rgba(255, 255, 255, 0.15);
+  font-size: 15px;
+  line-height: 36px;
+}
+
+/* 右上: ✖。 */
+.comic-picker-close {
+  position: absolute;
+  top: calc(env(safe-area-inset-top, 0px) + 12px);
+  right: calc(env(safe-area-inset-right, 0px) + 12px);
+  z-index: 1;
+}
+
+/* 一覧: 上の帯（ページ数・✖）の下から画面の下端まで。 */
+.comic-picker-list {
+  position: absolute;
+  top: calc(env(safe-area-inset-top, 0px) + 68px);
+  right: 0;
+  bottom: env(safe-area-inset-bottom, 0px);
+  left: 0;
+  display: flex;
+  align-items: center;
+  /* 画像＋ページ番号のまとまり同士の間隔は固定20px。 */
+  gap: 20px;
+  padding: 8px;
+  touch-action: pan-x pan-y;
+  -webkit-overflow-scrolling: touch;
+}
+
+.comic-picker-item {
+  display: flex;
+  flex: none;
+  flex-direction: column;
+  align-items: center;
+  gap: 4px;
+  padding: 4px;
+  border: 3px solid transparent;
+  border-radius: 6px;
+  background: transparent;
+  color: #fff;
+  cursor: pointer;
+}
+
+/* 今のページは青枠で強調する。 */
+.comic-picker-item.current {
+  border-color: var(--accent);
+  background: rgba(255, 255, 255, 0.12);
+}
+
+.comic-picker-item img {
+  display: block;
+  min-height: 0;
+  aspect-ratio: auto 7 / 10;
+  object-fit: contain;
+  background: #222;
+}
+
+.comic-picker-number {
+  font-size: 13px;
+  line-height: 16px;
+}
+
+/* 縦持ち: 縦1列を上下スクロール。画像の幅は画面幅の70%（高さは縦横比なり）。 */
+@media (orientation: portrait) {
+  .comic-picker-list {
+    flex-direction: column;
+    overflow-x: hidden;
+    overflow-y: auto;
+  }
+
+  .comic-picker-item img {
+    width: 70vw;
+    height: auto;
+  }
+}
+
+/* 横持ち・PC: 横1行を左右スクロール、右端が1ページ目（右綴じ）。画像の高さは画面の高さの70%（幅は縦横比なり）。 */
+@media (orientation: landscape) {
+  .comic-picker-list {
+    top: calc(env(safe-area-inset-top, 0px) + 60px);
+    flex-direction: row-reverse;
+    padding: 0 8px;
+    overflow-x: auto;
+    overflow-y: hidden;
+  }
+
+  .comic-picker-item {
+    padding: 2px;
+  }
+
+  .comic-picker-item img {
+    width: auto;
+    height: 70vh;
+  }
+}
+
+/* PCのページ選択: つかんで動かせることを示し、ドラッグ中は文字選択をしない。 */
+@media (pointer: fine) {
+  .comic-picker-list {
+    cursor: grab;
+    user-select: none;
+  }
+
+  .comic-picker-list.dragging,
+  .comic-picker-list.dragging .comic-picker-item {
+    cursor: grabbing;
+  }
+}
+

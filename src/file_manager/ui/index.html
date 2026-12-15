@@ -1,0 +1,402 @@
+<!doctype html>
+<html lang="ja">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover" />
+    <title>Argonaut</title>
+    <!-- ホーム画面に追加して開くと、アドレスバーなしの全画面で表示する（iPhoneはSafariが全画面に非対応のため） -->
+    <link rel="manifest" href="/manifest.webmanifest" />
+    <meta name="apple-mobile-web-app-capable" content="yes" />
+    <meta name="mobile-web-app-capable" content="yes" />
+    <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent" />
+    <meta name="apple-mobile-web-app-title" content="Argonaut" />
+    <!-- 保存したテーマ（ライト・ダーク）を描画前に当てて、白→黒のちらつきを出さない。システムは何も付けない -->
+    <script>
+      try {
+        const theme = localStorage.getItem("explorer-theme");
+        if (theme === "light" || theme === "dark") document.documentElement.dataset.theme = theme;
+      } catch {}
+    </script>
+    <link rel="stylesheet" href="/explorer.css" />
+  </head>
+  <body>
+    <div class="top-bar">
+      <header class="toolbar" aria-label="操作メニュー">
+        <!-- サイドバーアイコン（フォルダーツリーの開閉） -->
+        <button id="sidebar-button" class="overlay-button icon-tool" type="button" aria-label="サイドバー" title="サイドバー" aria-pressed="false">
+          <svg class="overlay-icon" data-icon="left_panel_open" aria-hidden="true"></svg>
+        </button>
+        <!-- 中央: 戻る・コピー・移動・宛先・★一覧、少し離して削除 -->
+        <div class="toolbar-center">
+          <!-- ←アイコン（履歴を戻る） -->
+          <button id="back-button" class="overlay-button icon-tool" type="button" aria-label="戻る" title="戻る" disabled>
+            <svg class="overlay-icon" data-icon="arrow_back" aria-hidden="true"></svg>
+          </button>
+          <!-- 重なり四角アイコン -->
+          <button id="copy-button" class="overlay-button icon-tool is-disabled" type="button" aria-label="宛先へコピー" title="宛先へコピー（長押し・右クリックで履歴から）" aria-disabled="true">
+            <svg class="overlay-icon" data-icon="content_copy" aria-hidden="true"></svg>
+          </button>
+          <!-- 矢印と枠アイコン（宛先へ移動） -->
+          <button id="move-button" class="overlay-button icon-tool is-disabled" type="button" aria-label="宛先へ移動" title="宛先へ移動（長押し・右クリックで履歴から）" aria-disabled="true">
+            <svg class="overlay-icon" data-icon="drive_file_move" aria-hidden="true"></svg>
+          </button>
+          <!-- 旗アイコン（今のフォルダーをコピー・移動の宛先にする） -->
+          <button id="destination-button" class="overlay-button icon-tool destination-toggle is-disabled" type="button" aria-label="宛先にする" title="宛先にする（長押し・右クリックで履歴）" aria-pressed="false" aria-disabled="true">
+            <svg class="overlay-icon" data-icon="flag" aria-hidden="true"></svg>
+          </button>
+          <!-- 虫眼鏡アイコン（検索のモーダルを開く） -->
+          <button id="search-button" class="overlay-button icon-tool" type="button" aria-label="検索" title="検索" aria-haspopup="dialog">
+            <svg class="overlay-icon" data-icon="search" aria-hidden="true"></svg>
+          </button>
+          <!-- ★アイコン（★一覧の切り替え） -->
+          <button id="star-list-button" class="overlay-button icon-tool star-toggle" type="button" aria-label="★一覧" title="★一覧" aria-pressed="false">
+            <svg class="overlay-icon" data-icon="star" data-icon-filled="star_fill" aria-hidden="true"></svg>
+            <span id="star-list-badge" class="star-badge" aria-hidden="true" hidden></span>
+            <span id="star-list-all" aria-hidden="true" hidden>ALL</span>
+          </button>
+          <!-- しおりアイコン（ブックマークのメニュー） -->
+          <button id="bookmark-button" class="overlay-button icon-tool" type="button" aria-label="ブックマーク" title="ブックマーク" aria-haspopup="menu" aria-expanded="false">
+            <svg class="overlay-icon" data-icon="bookmark" aria-hidden="true"></svg>
+          </button>
+          <!-- ゴミ箱アイコン -->
+          <button id="delete-button" class="overlay-button icon-tool danger is-disabled" type="button" aria-label="削除" title="削除（長押し・右クリックで今のフォルダーを削除）" aria-disabled="true">
+            <svg class="overlay-icon" data-icon="delete" aria-hidden="true"></svg>
+          </button>
+        </div>
+        <!-- 右端: 表示タイプ・⋮メニュー -->
+        <div class="toolbar-end">
+          <!-- 同期中だけ出す小さなスピナー（操作は止めない） -->
+          <span id="sync-spinner" class="sync-spinner" role="status" aria-label="同期中" title="同期中" hidden></span>
+          <!-- 表示タイプ（リスト→2x2→3x3を循環。アイコンはJSが今のタイプに合わせて描く） -->
+          <button id="view-button" class="overlay-button icon-tool" type="button" aria-label="表示タイプ" title="表示タイプ"></button>
+          <!-- ⋮アイコン（プルダウンメニューの開閉） -->
+          <button id="tool-menu-button" class="overlay-button icon-tool" type="button" aria-label="メニュー" title="メニュー" aria-haspopup="menu" aria-expanded="false">
+            <svg class="overlay-icon" data-icon="more_vert" aria-hidden="true"></svg>
+          </button>
+          <!-- ⋮のプルダウンメニュー -->
+          <div id="tool-menu" class="tool-menu" role="menu" hidden>
+            <button id="sync-button" class="tool-menu-item" type="button" role="menuitem">同期</button>
+            <button id="rag-index-button" class="tool-menu-item" type="button" role="menuitem">RAG登録</button>
+            <!-- 選んだ項目（なければ今のフォルダー配下）の直せる動画をまとめて修復する -->
+            <button id="repair-batch-button" class="tool-menu-item" type="button" role="menuitem">修復</button>
+            <!-- 選んだ項目（なければすべての共有フォルダー）の10分以上の動画を場面ごとに分割する -->
+            <button id="split-batch-button" class="tool-menu-item" type="button" role="menuitem">10分以上の動画を分割</button>
+            <button id="duplicates-button" class="tool-menu-item" type="button" role="menuitem">同一ファイルの削除</button>
+            <button id="similar-groups-button" class="tool-menu-item" type="button" role="menuitem">類似ファイルをグループ表示</button>
+            <button id="settings-button" class="tool-menu-item" type="button" role="menuitem">設定</button>
+          </div>
+        </div>
+      </header>
+      <nav id="breadcrumb" class="breadcrumb" aria-label="パンくず"></nav>
+      <!-- 検索結果のタブ（すべて・ファイル名・内容） -->
+      <div id="search-tabs" class="search-tabs" role="tablist" aria-label="検索結果" hidden>
+        <button type="button" role="tab" data-tab="all" aria-selected="true">すべて</button>
+        <button type="button" role="tab" data-tab="name" aria-selected="false">ファイル名</button>
+        <button type="button" role="tab" data-tab="content" aria-selected="false">内容</button>
+      </div>
+    </div>
+
+    <!-- 左のサイドバー（フォルダーツリー）と幅を変える境目 -->
+    <aside id="sidebar" class="sidebar" aria-label="フォルダー" hidden>
+      <ul id="tree" class="tree" role="tree"></ul>
+      <div id="sidebar-resizer" class="sidebar-resizer" aria-hidden="true"></div>
+    </aside>
+
+    <!-- ドラッグ中に指・カーソルについてくる札 -->
+    <div id="drag-ghost" class="drag-ghost" hidden></div>
+
+    <main class="explorer">
+      <table class="file-table">
+        <thead>
+          <tr>
+            <th class="col-star sortable" data-sort="starred" aria-label="★">★</th>
+            <th class="col-check">
+              <input id="select-all" type="checkbox" aria-label="すべて選択" />
+            </th>
+            <th class="col-name sortable" data-sort="name">名前</th>
+            <th class="col-modified sortable" data-sort="mtime">更新日時</th>
+            <th class="col-kind sortable" data-sort="kind">種類</th>
+            <th class="col-size sortable" data-sort="size">サイズ</th>
+            <th class="col-thumb" scope="col">
+              <button id="list-thumb-scale-button" class="list-thumb-scale-button" type="button" aria-label="サムネイル表示 x1" title="サムネイル表示を切り替え">x1</button>
+            </th>
+            <th class="col-menu"></th>
+          </tr>
+        </thead>
+        <tbody id="file-body"></tbody>
+      </table>
+      <!-- 表の下端の目印（見えてきたら次の行を足す） -->
+      <div id="load-more" class="load-more"></div>
+    </main>
+
+    <!-- ★メニュー（★・1〜10・ALLの一覧を選ぶ。ボタンはJSで作る） -->
+    <div id="star-level-menu" class="star-level-menu" role="menu" hidden></div>
+    <!-- ブックマークのメニュー（先頭は新規追加、以降は新しい順。10件分の高さでスクロール） -->
+    <div id="bookmark-menu" class="dest-menu bookmark-menu" role="menu" hidden></div>
+    <!-- 宛先メニュー（旗の長押しの履歴・サイドバーの右クリック） -->
+    <div id="dest-menu" class="dest-menu" role="menu" hidden></div>
+
+    <ul id="row-menu" class="row-menu" role="menu" hidden>
+      <li>
+        <button class="tool-menu-item" type="button" role="menuitem" data-action="copy" title="宛先へコピー（長押し・右クリックで履歴から）">
+          <svg class="overlay-icon" data-icon="content_copy" aria-hidden="true"></svg>
+          <span>宛先へコピー</span>
+        </button>
+      </li>
+      <li>
+        <button class="tool-menu-item" type="button" role="menuitem" data-action="move" title="宛先へ移動（長押し・右クリックで履歴から）">
+          <svg class="overlay-icon" data-icon="drive_file_move" aria-hidden="true"></svg>
+          <span>宛先へ移動</span>
+        </button>
+      </li>
+      <li>
+        <button class="tool-menu-item danger" type="button" role="menuitem" data-action="delete">
+          <svg class="overlay-icon" data-icon="delete" aria-hidden="true"></svg>
+          <span>削除</span>
+        </button>
+      </li>
+      <li>
+        <button class="tool-menu-item" type="button" role="menuitem" data-action="rename">
+          <svg class="overlay-icon" data-icon="edit" aria-hidden="true"></svg>
+          <span>リネーム</span>
+        </button>
+      </li>
+      <li>
+        <!-- 重なった虫眼鏡アイコン（似たものを検索） -->
+        <button class="tool-menu-item" type="button" role="menuitem" data-action="similar">
+          <svg class="overlay-icon" data-icon="image_search" aria-hidden="true"></svg>
+          <span>似たものを検索</span>
+        </button>
+      </li>
+      <li>
+        <!-- フォルダーアイコン（所在フォルダーを開く） -->
+        <button class="tool-menu-item" type="button" role="menuitem" data-action="locate">
+          <svg class="overlay-icon" data-icon="folder_open" aria-hidden="true"></svg>
+          <span>所在フォルダーを開く</span>
+        </button>
+      </li>
+      <li>
+        <!-- ＋付きフォルダーアイコン（このフォルダーの中にフォルダーを追加） -->
+        <button class="tool-menu-item" type="button" role="menuitem" data-action="mkdir">
+          <svg class="overlay-icon" data-icon="create_new_folder" aria-hidden="true"></svg>
+          <span>フォルダーを追加</span>
+        </button>
+      </li>
+      <li>
+        <!-- 窓と矢印アイコン（PCのWindowsエクスプローラーでこのフォルダーを開く。ファイルは選んだ状態で所在フォルダーを開く。名前はJSで合わせる） -->
+        <button class="tool-menu-item" type="button" role="menuitem" data-action="winopen">
+          <svg class="overlay-icon" data-icon="open_in_new" aria-hidden="true"></svg>
+          <span>エクスプローラーで開く</span>
+        </button>
+      </li>
+      <li>
+        <!-- iアイコン（ファイルの詳細。プレビューの詳細と同じダイアログ） -->
+        <button class="tool-menu-item" type="button" role="menuitem" data-action="info">
+          <svg class="overlay-icon" data-icon="info" aria-hidden="true"></svg>
+          <span>詳細</span>
+        </button>
+      </li>
+      <li>
+        <!-- レンチアイコン（中身がMPEG-TSのmp4・m4v・movを詰め替えて修復） -->
+        <button class="tool-menu-item" type="button" role="menuitem" data-action="repair">
+          <svg class="overlay-icon" data-icon="build" aria-hidden="true"></svg>
+          <span>修復</span>
+        </button>
+      </li>
+    </ul>
+
+<!-- viewer:overlays.html -->
+    <!-- コピー・移動の確認 -->
+    <dialog id="transfer-dialog" class="dialog">
+      <form method="dialog">
+        <h2 id="transfer-title"></h2>
+        <p id="transfer-message"></p>
+        <ul id="transfer-list" class="confirm-list"></ul>
+        <div class="dialog-actions">
+          <button value="cancel" type="submit">キャンセル</button>
+          <button id="transfer-ok" value="ok" type="submit"></button>
+        </div>
+      </form>
+    </dialog>
+
+    <dialog id="confirm-dialog" class="dialog">
+      <form method="dialog">
+        <h2>削除の確認</h2>
+        <p id="confirm-message"></p>
+        <ul id="confirm-list" class="confirm-list"></ul>
+        <div class="dialog-actions">
+          <button value="cancel" type="submit">キャンセル</button>
+          <button value="ok" type="submit" class="danger">完全に削除</button>
+        </div>
+      </form>
+    </dialog>
+
+    <dialog id="duplicates-dialog" class="dialog" aria-labelledby="duplicates-title">
+      <form method="dialog">
+        <h2 id="duplicates-title">同一ファイルの削除</h2>
+        <p id="duplicates-message"></p>
+        <ul id="duplicates-list" class="confirm-list" hidden></ul>
+        <div class="dialog-actions">
+          <button value="cancel" type="submit">キャンセル</button>
+          <button id="duplicates-ok" value="ok" type="submit"></button>
+        </div>
+      </form>
+    </dialog>
+
+    <dialog id="similar-groups-dialog" class="dialog" aria-labelledby="similar-groups-title">
+      <form method="dialog">
+        <h2 id="similar-groups-title">類似ファイルをグループ表示</h2>
+        <p id="similar-groups-message"></p>
+        <div class="dialog-actions">
+          <button value="cancel" type="submit">キャンセル</button>
+          <button value="ok" type="submit">比較する</button>
+        </div>
+      </form>
+    </dialog>
+
+    <!-- 再生できない動画の修復の確認（削除の確認と同じ見た目） -->
+    <dialog id="repair-dialog" class="dialog">
+      <form method="dialog">
+        <h2>修復の確認</h2>
+        <p id="repair-message"></p>
+        <div class="dialog-actions">
+          <button value="cancel" type="submit">キャンセル</button>
+          <button value="ok" type="submit">修復する</button>
+        </div>
+      </form>
+    </dialog>
+    <!-- 10分以上の動画の分割の確認（元動画を削除する旨を出す） -->
+    <dialog id="split-dialog" class="dialog">
+      <form method="dialog">
+        <h2>分割の確認</h2>
+        <p id="split-message"></p>
+        <div class="dialog-actions">
+          <button value="cancel" type="submit">キャンセル</button>
+          <button value="ok" type="submit">分割する</button>
+        </div>
+      </form>
+    </dialog>
+    <!-- ファイルの詳細（パス・種類・コーデックなど。文字は選んでコピーできる） -->
+    <dialog id="info-dialog" class="dialog info-dialog">
+      <form method="dialog">
+        <div class="info-head">
+          <h2>ファイルの詳細</h2>
+          <button value="close" type="submit" class="info-close" aria-label="閉じる" title="閉じる"><svg class="overlay-icon" data-icon="close" aria-hidden="true"></svg></button>
+        </div>
+        <div id="info-body" class="info-body"></div>
+      </form>
+    </dialog>
+    <!-- 設定。変更はこのブラウザーに保存する。 -->
+    <dialog id="settings-dialog" class="dialog info-dialog">
+      <form method="dialog">
+        <div class="info-head">
+          <h2>設定</h2>
+          <button value="close" type="submit" class="info-close" aria-label="閉じる" title="閉じる"><svg class="overlay-icon" data-icon="close" aria-hidden="true"></svg></button>
+        </div>
+        <fieldset class="settings-group">
+          <legend>テーマ</legend>
+          <label class="settings-choice"><input type="radio" name="theme" value="system" /> システム</label>
+          <label class="settings-choice"><input type="radio" name="theme" value="light" /> ライト</label>
+          <label class="settings-choice"><input type="radio" name="theme" value="dark" /> ダーク</label>
+        </fieldset>
+        <fieldset class="settings-group">
+          <legend>グリッド表示</legend>
+          <label class="settings-choice"><input type="checkbox" name="thumb-names" /> サムネイルにファイル名を表示</label>
+        </fieldset>
+        <fieldset class="settings-group">
+          <legend>類似ファイルのグループ表示</legend>
+          <label class="settings-choice">
+            しきい値（0〜1）
+            <input id="similarity-threshold" name="similarity-threshold" class="settings-number" type="number" inputmode="decimal" min="0" max="1" step="any" required />
+          </label>
+        </fieldset>
+      </form>
+    </dialog>
+    <!-- コピー・移動の宛先をサイドバーと同じフォルダーツリーから選ぶ -->
+    <!-- 検索のモーダル（検索先と類似検索の見本を指定）。 -->
+    <dialog id="search-dialog" class="dialog info-dialog search-dialog">
+      <div class="info-head">
+        <h2>検索</h2>
+        <button id="search-close" type="button" class="info-close" aria-label="閉じる" title="閉じる"><svg class="overlay-icon" data-icon="close" aria-hidden="true"></svg></button>
+      </div>
+      <form id="search-form" class="search-bar" role="search" novalidate>
+        <input id="search-input" class="search-input" type="search" placeholder="ファイル名・内容を検索" aria-label="検索" enterkeyhint="search" autocomplete="off" maxlength="200" />
+        <div class="search-actions">
+          <button id="search-scope" class="search-scope" type="button" aria-haspopup="menu">検索先</button>
+          <button id="search-files-button" type="button">見本を選ぶ</button>
+          <input id="search-files-input" type="file" multiple hidden />
+          <button id="search-submit" type="submit">検索</button>
+        </div>
+        <ul id="search-files-list" class="search-files-list" aria-label="検索の見本" hidden></ul>
+        <details id="search-advanced" class="search-advanced">
+          <summary>類似検索の設定</summary>
+          <label><input id="search-use-keys" type="checkbox" /> 🗝️のファイルを見本に使う</label>
+          <label for="search-threshold">類似度のしきい値</label>
+          <input id="search-threshold" type="number" min="0" max="1" step="any" inputmode="decimal" />
+        </details>
+        <p id="search-progress" class="status" role="status" hidden></p>
+      </form>
+    </dialog>
+    <dialog id="folder-picker-dialog" class="dialog info-dialog folder-picker-dialog">
+      <form method="dialog">
+        <div class="info-head">
+          <h2 id="folder-picker-title">宛先を選ぶ</h2>
+          <button value="close" type="submit" class="info-close" aria-label="閉じる" title="閉じる"><svg class="overlay-icon" data-icon="close" aria-hidden="true"></svg></button>
+        </div>
+        <button id="folder-picker-root" type="button" hidden>ルート（全共有フォルダー）</button>
+        <ul id="folder-picker-tree" class="tree folder-picker-tree" role="tree" aria-labelledby="folder-picker-title"></ul>
+      </form>
+    </dialog>
+    <!-- ブックマークの追加・編集（変えられるのは名前だけ。フォルダー・選択・強調は表示のみ） -->
+    <dialog id="bookmark-dialog" class="dialog">
+      <form method="dialog">
+        <h2 id="bookmark-title">ブックマーク</h2>
+        <input id="bookmark-name" class="rename-input" type="text" autocomplete="off" maxlength="200" required aria-label="名前" />
+        <dl id="bookmark-info" class="bookmark-info"></dl>
+        <div class="dialog-actions">
+          <button id="bookmark-delete" type="button" class="danger bookmark-delete">削除</button>
+          <button value="cancel" type="submit" formnovalidate>キャンセル</button>
+          <button id="bookmark-ok" value="ok" type="submit">保存</button>
+        </div>
+      </form>
+    </dialog>
+    <dialog id="rename-dialog" class="dialog">
+      <form method="dialog">
+        <h2 id="rename-title">名前の変更</h2>
+        <input id="rename-input" class="rename-input" type="text" autocomplete="off" />
+        <div class="dialog-actions">
+          <button value="cancel" type="submit" formnovalidate>キャンセル</button>
+          <button id="rename-ok" value="ok" type="submit">変更</button>
+        </div>
+      </form>
+    </dialog>
+
+    <!-- 状態表示（画面下に縦に積む）。同期の結果は✖で閉じるまで残し、ほかの表示はその下に一時的に出して消える -->
+    <div class="toast-stack">
+      <div id="sync-toast" class="toast sticky-toast" role="status" aria-live="polite" hidden>
+        <span id="sync-toast-message"></span>
+        <button id="sync-toast-close" class="toast-close" type="button" aria-label="閉じる" title="閉じる"><svg class="overlay-icon" data-icon="close" aria-hidden="true"></svg></button>
+      </div>
+      <!-- エラーは✖で閉じるまで出し続ける（最新の1件） -->
+      <div id="error-toast" class="toast sticky-toast error" role="alert" hidden>
+        <span id="error-toast-message"></span>
+        <button id="error-toast-close" class="toast-close" type="button" aria-label="閉じる" title="閉じる"><svg class="overlay-icon" data-icon="close" aria-hidden="true"></svg></button>
+      </div>
+      <div id="status" class="toast" role="status" aria-live="polite" hidden></div>
+    </div>
+
+    <!-- 引っ張って更新の目印（タッチ端末で一番上から下へ引いている間だけ、ページを下げてできたすき間に表示） -->
+    <div id="pull-refresh" class="pull-refresh" aria-hidden="true" hidden><svg class="pull-refresh-ring" viewBox="0 0 54 54" aria-hidden="true"><circle cx="27" cy="27" r="25"></circle></svg><svg class="overlay-icon" data-icon="refresh" aria-hidden="true"></svg></div>
+
+    <!-- 通信待ちのスピナー。中止できる検索中はボタンを出す。 -->
+    <div id="spinner" class="spinner-backdrop" hidden>
+      <div class="spinner" aria-label="読み込み中"></div>
+      <button id="cancel-comparison" class="spinner-cancel" type="button" hidden>検索を中止</button>
+    </div>
+
+    <!-- 画像の拡大・慣性つき移動（anvaka/panzoom 9.4.3、MITライセンス、同梱） -->
+    <script src="/vendor/anvaka-panzoom.min.js"></script>
+    <script src="/icons.js"></script>
+    <script src="/explorer.js"></script>
+  </body>
+</html>

@@ -1,0 +1,11 @@
+/* 動画プレビュー: 拡大していないときは1本指のスワイプで画面を動かさない（ピンチ拡大は残す）。 */
+#media-overlay {
+  touch-action: pinch-zoom;
+  overscroll-behavior: none;
+}
+
+/* ピンチで拡大している間は、1本指で拡大範囲を動かせるようにする。 */
+#media-overlay.zoomed {
+  touch-action: auto;
+}
+

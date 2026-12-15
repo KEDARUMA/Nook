@@ -1,0 +1,145 @@
+    <div id="media-overlay" class="media-overlay" hidden>
+      <!-- 右端の縦一列（上から✖・🗑・✏） -->
+      <!-- 左上の連続再生（ON/OFF・このコンテンツ／全体／ランダムの切り替え）。動画・汎用のときに出す -->
+      <div class="overlay-autoplay overlay-fade">
+        <!-- ピクチャーインピクチャー（タッチ端末の動画だけ。非対応の端末ではJSで隠す） -->
+        <button id="overlay-pip" class="overlay-button pip-button" type="button" aria-label="ピクチャーインピクチャー" title="ピクチャーインピクチャー" hidden>
+          <svg class="overlay-icon" data-icon="picture_in_picture_alt" aria-hidden="true"></svg>
+        </button>
+        <!-- 繰り返し矢印アイコン（連続再生のON/OFF） -->
+        <button id="overlay-autoplay" class="overlay-button autoplay-toggle" type="button" aria-label="連続再生" title="連続再生" aria-pressed="false">
+          <svg class="overlay-icon" data-icon="repeat" aria-hidden="true"></svg>
+        </button>
+        <!-- 連続再生の切り替え（絵はJSで今の切り替えに合わせる） -->
+        <button id="overlay-autoplay-mode" class="overlay-button" type="button" aria-label="連続再生の切り替え" title="連続再生の切り替え" disabled>
+          <svg class="overlay-icon" data-icon="repeat_one" aria-hidden="true"></svg>
+        </button>
+        <!-- 再生速度（今の速度を文字で出し、押すとメニューから選ぶ） -->
+        <button id="overlay-speed" class="overlay-button speed-button" type="button" aria-label="再生速度" title="再生速度">1x</button>
+      </div>
+      <div class="overlay-actions overlay-fade">
+        <!-- ✖アイコン -->
+        <button id="overlay-close" class="overlay-button overlay-close" type="button" aria-label="閉じる" title="閉じる">
+          <svg class="overlay-icon" data-icon="close" aria-hidden="true"></svg>
+        </button>
+        <!-- ゴミ箱アイコン -->
+        <button id="overlay-delete" class="overlay-button danger" type="button" aria-label="削除" title="削除">
+          <svg class="overlay-icon" data-icon="delete" aria-hidden="true"></svg>
+        </button>
+        <!-- 鉛筆アイコン -->
+        <button id="overlay-rename" class="overlay-button" type="button" aria-label="リネーム" title="リネーム">
+          <svg class="overlay-icon" data-icon="edit" aria-hidden="true"></svg>
+        </button>
+        <!-- ★アイコン（表示中ファイルの★付け外し） -->
+        <button id="overlay-star" class="overlay-button star-toggle" type="button" aria-label="★" title="★" aria-pressed="false">
+          <svg class="overlay-icon" data-icon="star" data-icon-filled="star_fill" aria-hidden="true"></svg>
+          <!-- ★の数字の段階（1〜10）は★の絵の代わりに色付きバッジを出す -->
+          <span id="overlay-star-badge" class="star-badge" hidden></span>
+        </button>
+        <!-- 重なり四角アイコン（表示中のファイルを宛先へコピー） -->
+        <button id="overlay-copy" class="overlay-button" type="button" aria-label="宛先へコピー" title="宛先へコピー（長押し・右クリックで履歴から）">
+          <svg class="overlay-icon" data-icon="content_copy" aria-hidden="true"></svg>
+        </button>
+        <!-- 矢印と枠アイコン（表示中のファイルを宛先へ移動） -->
+        <button id="overlay-move" class="overlay-button" type="button" aria-label="宛先へ移動" title="宛先へ移動（長押し・右クリックで履歴から）">
+          <svg class="overlay-icon" data-icon="drive_file_move" aria-hidden="true"></svg>
+        </button>
+        <!-- iアイコン（表示中のファイルの詳細） -->
+        <button id="overlay-info" class="overlay-button" type="button" aria-label="詳細" title="詳細">
+          <svg class="overlay-icon" data-icon="info" aria-hidden="true"></svg>
+        </button>
+      </div>
+      <!-- 前の動画・画像（⏮） -->
+      <button id="overlay-prev" class="overlay-nav overlay-nav-prev overlay-fade" type="button" aria-label="前へ" title="前へ">
+        <svg class="overlay-icon" data-icon="skip_previous" aria-hidden="true"></svg>
+      </button>
+      <!-- 次の動画・画像（⏭） -->
+      <button id="overlay-next" class="overlay-nav overlay-nav-next overlay-fade" type="button" aria-label="次へ" title="次へ">
+        <svg class="overlay-icon" data-icon="skip_next" aria-hidden="true"></svg>
+      </button>
+      <!-- 再生操作（上段 ⟲10・再生/一時停止・⟳10、下段 ⟲30・⟳30）。動画のときだけ画面中央に出す -->
+      <div class="overlay-playback overlay-fade">
+        <button id="overlay-back10" class="overlay-play-button" type="button" aria-label="10秒戻す" title="10秒戻す">
+          <svg class="overlay-icon" data-icon="replay_10" aria-hidden="true"></svg>
+        </button>
+        <button id="overlay-play" class="overlay-play-button" type="button" aria-label="再生" title="再生">
+          <svg class="overlay-icon play-shape" data-icon="play_arrow_fill" aria-hidden="true"></svg>
+        </button>
+        <button id="overlay-forward10" class="overlay-play-button" type="button" aria-label="10秒進める" title="10秒進める">
+          <svg class="overlay-icon" data-icon="forward_10" aria-hidden="true"></svg>
+        </button>
+        <button id="overlay-back30" class="overlay-play-button" type="button" aria-label="30秒戻す" title="30秒戻す">
+          <svg class="overlay-icon" data-icon="replay_30" aria-hidden="true"></svg>
+        </button>
+        <button id="overlay-forward30" class="overlay-play-button overlay-forward30" type="button" aria-label="30秒進める" title="30秒進める">
+          <svg class="overlay-icon" data-icon="forward_30" aria-hidden="true"></svg>
+        </button>
+      </div>
+      <!-- シークバー（動画だけ。左に経過時間・右に残り時間。PCは右にミュート・音量・ウィンドウ表示⇔フルスクリーンも置く） -->
+      <div class="overlay-seek overlay-fade">
+        <span id="overlay-seek-current" class="overlay-seek-time">00:00</span>
+        <div id="overlay-seek-track" class="overlay-seek-track" role="slider" aria-label="再生位置" aria-valuemin="0" aria-valuemax="0" aria-valuenow="0">
+          <div class="overlay-seek-rail"><div id="overlay-seek-fill" class="overlay-seek-fill"></div></div>
+          <div id="overlay-seek-knob" class="overlay-seek-knob"></div>
+        </div>
+        <span id="overlay-seek-remaining" class="overlay-seek-time">-00:00</span>
+        <!-- スピーカーアイコン（ミュートの切り替え。絵はJSで合わせる） -->
+        <button id="overlay-mute" class="overlay-bar-button pc-only" type="button" aria-label="ミュート" title="ミュート">
+          <svg class="overlay-icon" data-icon="volume_up" aria-hidden="true"></svg>
+        </button>
+        <input id="overlay-volume-slider" class="overlay-volume-slider pc-only" type="range" min="0" max="100" step="1" value="100" aria-label="音量" title="音量" />
+        <!-- 四隅の矢印アイコン（フルスクリーン中はウィンドウ表示、ウィンドウ表示中はフルスクリーン。絵はJSで合わせる） -->
+        <button id="overlay-screen" class="overlay-bar-button pc-only" type="button" aria-label="ウィンドウ表示" title="ウィンドウ表示">
+          <svg class="overlay-icon" data-icon="fullscreen_exit" aria-hidden="true"></svg>
+        </button>
+      </div>
+      <div id="overlay-media" class="overlay-media"></div>
+      <!-- 音量を変えたときに短く出す表示 -->
+      <div id="overlay-volume" class="overlay-volume" hidden></div>
+    </div>
+
+    <!-- 書庫（ZIP・RAR・7z）のコミックビュワー（右綴じ） -->
+    <div id="comic-overlay" class="media-overlay comic-overlay" hidden>
+      <!-- メニュー（上部に横一列。ボタンはJSのメニュー定義から作る） -->
+      <div id="comic-menu" class="comic-menu overlay-fade"></div>
+      <!-- PC用のメニュー（右端の縦一列・左右の前後ZIP・中央カード。ボタンはJSが振り分けて作る） -->
+      <div id="comic-desktop" class="comic-desktop" hidden></div>
+      <!-- 前・次のコンテンツ（⏮⏭）。動画プレビューと同じ絵・同じ位置 -->
+      <button id="comic-prev" class="overlay-nav overlay-nav-prev overlay-fade" type="button" aria-label="前のコンテンツ" title="前のコンテンツ">
+        <svg class="overlay-icon" data-icon="skip_previous" aria-hidden="true"></svg>
+      </button>
+      <button id="comic-next" class="overlay-nav overlay-nav-next overlay-fade" type="button" aria-label="次のコンテンツ" title="次のコンテンツ">
+        <svg class="overlay-icon" data-icon="skip_next" aria-hidden="true"></svg>
+      </button>
+      <!-- 左上の連続再生（ON/OFF・このコンテンツ／全体／ランダムの切り替え）。動画の重ね表示と同じ働き -->
+      <div class="overlay-autoplay overlay-fade">
+        <button id="comic-autoplay" class="overlay-button autoplay-toggle" type="button" aria-label="連続再生" title="連続再生" aria-pressed="false">
+          <svg class="overlay-icon" data-icon="repeat" aria-hidden="true"></svg>
+        </button>
+        <button id="comic-autoplay-mode" class="overlay-button" type="button" aria-label="連続再生の切り替え" title="連続再生の切り替え" disabled>
+          <svg class="overlay-icon" data-icon="repeat_one" aria-hidden="true"></svg>
+        </button>
+      </div>
+      <!-- ページ番号 -->
+      <div id="comic-counter" class="comic-counter overlay-fade"></div>
+      <!-- 表示枠（はみ出しは隠す）と、拡大・移動する対象（ページ画像を入れる） -->
+      <div id="comic-pages" class="comic-pages"><div id="comic-stage" class="comic-stage"></div></div>
+      <!-- ページ選択（小さい画像を1列に並べ、タップでそのページへ飛ぶ。画像はJSが作る） -->
+      <div id="comic-picker" class="comic-picker" hidden>
+        <!-- 今のページ / 全ページ数 -->
+        <div id="comic-picker-count" class="comic-picker-count"></div>
+        <!-- ✖アイコン（ビュワーへ戻る） -->
+        <button id="comic-picker-close" class="overlay-button comic-picker-close" type="button" aria-label="閉じる" title="閉じる">
+          <svg class="overlay-icon" data-icon="close" aria-hidden="true"></svg>
+        </button>
+        <div id="comic-picker-list" class="comic-picker-list"></div>
+      </div>
+      <!-- タップエリア設定（ページの上に半透明で重ねる。線とコンボボックスはJSで作る） -->
+      <div id="comic-tap-editor" class="comic-tap-editor" hidden>
+        <!-- ✖アイコン（ビュワーへ戻る） -->
+        <button id="comic-tap-close" class="overlay-button comic-tap-close" type="button" aria-label="閉じる" title="閉じる">
+          <svg class="overlay-icon" data-icon="close" aria-hidden="true"></svg>
+        </button>
+      </div>
+    </div>
+

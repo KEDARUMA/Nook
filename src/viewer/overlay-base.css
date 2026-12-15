@@ -1,0 +1,105 @@
+/* 一覧の上に重ねる動画・画像の全画面表示（PC・スマホ共通）。 */
+/* 位置・サイズはJSが表示領域（visualViewport）に合わせて上書きする。 */
+.media-overlay {
+  position: fixed;
+  top: 0;
+  left: 0;
+  width: 100vw;
+  height: 100dvh;
+  z-index: 20;
+  background: #000;
+}
+
+.media-overlay[hidden] {
+  display: none;
+}
+
+.overlay-media {
+  width: 100%;
+  height: 100%;
+  /* PCの画像プレビューを拡大したとき、はみ出した部分は隠す。 */
+  overflow: hidden;
+}
+
+.overlay-media video,
+.overlay-media img {
+  display: block;
+  width: 100%;
+  height: 100%;
+  object-fit: contain;
+}
+
+/* 動画標準の右上スピーカー（中心が右端から約19px・高さ約30px）の下に縦一列で並べる。 */
+.overlay-actions {
+  position: absolute;
+  top: calc(env(safe-area-inset-top, 0px) + 32px);
+  right: 8px;
+  z-index: 1;
+  display: flex;
+  flex-direction: column;
+  gap: 3px;
+}
+
+/* ファイルマネージャーの上部メニューと同じアイコンの大きさ（PC20px・スマホ30px）にし、丸もそれに合わせて大きくする。 */
+.overlay-actions .overlay-button {
+  width: 30px;
+  height: 30px;
+}
+
+.overlay-actions .overlay-icon {
+  width: 20px;
+  height: 20px;
+}
+
+@media (pointer: coarse) {
+  .overlay-actions .overlay-button {
+    width: 44px;
+    height: 44px;
+  }
+
+  .overlay-actions .overlay-icon {
+    width: 30px;
+    height: 30px;
+  }
+}
+
+.overlay-button {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 44px;
+  height: 44px;
+  padding: 0;
+  border: none;
+  border-radius: 50%;
+  background: rgba(0, 0, 0, 0.55);
+  color: #fff;
+}
+
+/* 重ね表示ボタンのSVGアイコン（Material Symbols、塗りで描く）。 */
+.overlay-icon {
+  width: 24px;
+  height: 24px;
+  fill: currentColor;
+}
+
+/* 押下で塗り版に替わるアイコン（★）: 普段は輪郭版、押下中は塗り版を出す。 */
+.overlay-icon .icon-on,
+.star-toggle[aria-pressed="true"] .overlay-icon .icon-off {
+  display: none;
+}
+
+.star-toggle[aria-pressed="true"] .overlay-icon .icon-on {
+  display: inline;
+}
+
+.overlay-button {
+  cursor: pointer;
+}
+
+/* 押せないアイコンは薄くする。 */
+.overlay-button:disabled {
+  opacity: 0.35;
+  cursor: default;
+}
+

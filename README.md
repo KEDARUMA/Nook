@@ -1,6 +1,6 @@
 # Argonaut
 
-マルチモーダルRAG検索とファイルエクスプローラー
+マルチモーダルRAG検索とファイルマネージャー
 
 ## プロジェクトの目的
 
@@ -36,7 +36,7 @@ Get-Content .\README.md -Raw -Encoding UTF8 | codex exec -C . "READMEの手順�
 | 項目 | 技術・構成 |
 | --- | --- |
 | ホストOS | Windows 11 |
-| Linux環境 | 専用WSL 2ディストリビューション `RAG-Ubuntu`（Ubuntu 24.04.5） |
+| Linux環境 | 専用WSL 2ディストリビューション `Argonaut`（Ubuntu 24.04.5） |
 | GPU | NVIDIA GeForce RTX 3070 8GB。Windows側のNVIDIAドライバーを使い、WSLからCUDAを利用する |
 | 言語・実行環境 | Python 3.12、WSL内のvenv |
 | GPU推論 | PyTorch 2.11.0+cu128、CUDA 12.8 |
@@ -66,10 +66,10 @@ Get-Content .\README.md -Raw -Encoding UTF8 | codex exec -C . "READMEの手順�
 
 ## 固定要件
 
-- リポジトリはWSLから参照できるドライブ文字付きのローカルパスに置く。コード、スクリプト、モデル取得キャッシュ、WSL仮想ディスクなどはリポジトリ内の `rag\` の下に置く。入力元だけは指定のWindows共有をWSLへマウントして使う。
+- リポジトリはWSLから参照できるドライブ文字付きのローカルパスに置く。ソースコードは `src/`、起動スクリプトは `scripts/`、WSL仮想ディスクは `.wsl/` に置く。入力元だけは指定のWindows共有をWSLへマウントして使う。
 - リポジトリルート直下には `README.md` と `LICENSE` を置き、RAGの実装やデータなどは置かない。
 - Windows GPUドライバー、Microsoft WSL共有カーネル、ディストリビューションの登録情報はOS管理対象とする。WSL内にLinux版NVIDIAドライバーを入れない。
-- Microsoft Store版Ubuntuアプリは追加せず、Ubuntu 24.04.5の専用WSL 2ディストリビューション `RAG-Ubuntu` を `rag\.wsl\RAG-Ubuntu\` に登録する。
+- Microsoft Store版Ubuntuアプリは追加せず、Ubuntu 24.04.5の専用WSL 2ディストリビューション `Argonaut` を `.wsl\Argonaut\` に登録する。
 - 既存の `Ubuntu` ディストリビューションは変更しない。
 - Phase 1ではTXT、JPG/JPEG/PNG、MP4/MOV/MKV/AVI/WEBM、PDFと、これらを含むZIPを扱うマルチモーダルRAG検索を対象にする。EmbeddingはJina CLIP v2、保存先は専用WSLのQdrant Server。全形式の保存ベクトルをfloat16に統一する。
 - Docker、MCP、回答生成LLM、DOCX/XLSX、OCR、音声検索は対象外。
@@ -79,31 +79,32 @@ Get-Content .\README.md -Raw -Encoding UTF8 | codex exec -C . "READMEの手順�
 | 内容 | 保存先 |
 | --- | --- |
 | README（この手順書） | リポジトリルートの `README.md` |
-| 実装、CLI、セットアップスクリプト | `rag\` |
-| 同梱テスト入力 | `rag\data\rag-test-data\`（Gitで管理） |
-| 標準の追加入力 | `rag/.env` の `SEARCH_ROOTS` に書いたフォルダー（Git外。例: Windows共有 `\\fileserver\share1\inbox\`、WSL内では `/mnt/share1/inbox/`） |
+| 実装・CLI | `src/` |
+| 起動・環境構築 | `scripts/` |
+| 同梱テスト入力 | `data\rag-test-data\`（Gitで管理） |
+| 標準の追加入力 | `.env` の `SEARCH_ROOTS` に書いたフォルダー（Git外。例: Windows共有 `\\fileserver\share1\inbox\`、WSL内では `/mnt/share1/inbox/`） |
 | CLIで明示する追加入力 | 任意の読み取り可能なフォルダー。同梱テストデータ以外はGitで管理しない |
-| Ubuntuイメージとチェックサム | `rag\.bootstrap\` |
-| WSL仮想ディスク（Python環境、モデル、pip/HFキャッシュ、Qdrant、作業用一時ファイル） | `rag\.wsl\RAG-Ubuntu\ext4.vhdx` 内の `/home/rag/rag-runtime/` |
-| CLI出力 | JSONを標準出力へ出力。必要な成果物は `rag\output\` に置く |
+| Ubuntuイメージとチェックサム | `.bootstrap\` |
+| WSL仮想ディスク（Python環境、モデル、pip/HFキャッシュ、Qdrant、作業用一時ファイル） | `.wsl\Argonaut\ext4.vhdx` 内の `/home/argonaut/runtime/` |
+| CLI出力 | JSONを標準出力へ出力。必要な成果物は `output\` に置く |
 
-WSL内のLinuxパスはVHDX内に保存される。VHDXの保存場所もプロジェクトの `rag\.wsl\` 配下である。ベクトルデータベース、キャッシュ、一時ファイルは各PCで再生成し、Gitには含めない。モデルのライセンスはCC BY-NC 4.0で、商用利用できない。
+WSL内のLinuxパスはVHDX内に保存される。VHDXの保存場所もプロジェクトの `.wsl\` 配下である。ベクトルデータベース、キャッシュ、一時ファイルは各PCで再生成し、Gitには含めない。モデルのライセンスはCC BY-NC 4.0で、商用利用できない。
 
 ## WSL内の環境設定
 
-アプリは `src/rag_poc/config.py` で保存先を固定する。モデル関連ライブラリを読み込む前に環境変数を設定する。キャッシュと一時ファイルはWSL VHDX内に保存し、Windowsユーザープロファイルなどには置かない。
+アプリは `src/rag/config.py` で保存先を固定する。モデル関連ライブラリを読み込む前に環境変数を設定する。キャッシュと一時ファイルはWSL VHDX内に保存し、Windowsユーザープロファイルなどには置かない。
 
 | 環境変数 | 固定値 | 用途 |
 | --- | --- | --- |
-| `RAG_RUNTIME_DIR` | `/home/rag/rag-runtime` | WSL内の実行データの基準ディレクトリ |
-| `HF_HOME` | `/home/rag/rag-runtime/cache/huggingface` | Hugging Faceのモデル・tokenizer・コードキャッシュ |
-| `TORCH_HOME` | `/home/rag/rag-runtime/cache/torch` | PyTorchキャッシュ |
-| `XDG_CACHE_HOME` | `/home/rag/rag-runtime/cache/xdg` | Linuxアプリ共通キャッシュ |
-| `PIP_CACHE_DIR` | `/home/rag/rag-runtime/cache/pip` | pipパッケージキャッシュ |
-| `TMPDIR` | `/home/rag/rag-runtime/tmp` | PythonやFFmpegなどの一時ファイル |
+| `RAG_RUNTIME_DIR` | `/home/argonaut/runtime` | WSL内の実行データの基準ディレクトリ |
+| `HF_HOME` | `/home/argonaut/runtime/cache/huggingface` | Hugging Faceのモデル・tokenizer・コードキャッシュ |
+| `TORCH_HOME` | `/home/argonaut/runtime/cache/torch` | PyTorchキャッシュ |
+| `XDG_CACHE_HOME` | `/home/argonaut/runtime/cache/xdg` | Linuxアプリ共通キャッシュ |
+| `PIP_CACHE_DIR` | `/home/argonaut/runtime/cache/pip` | pipパッケージキャッシュ |
+| `TMPDIR` | `/home/argonaut/runtime/tmp` | PythonやFFmpegなどの一時ファイル |
 | `HF_HUB_OFFLINE` | `1` | 通常実行でHugging Face Hubへ接続せず、準備済みキャッシュを使う |
 
-`prepare-model-cache.py` はモデル準備中だけHubへの接続を許可し、固定版をキャッシュしてから各リポジトリの `main` 参照も固定コミットに合わせる。実際のインデックス・検索では `HF_HUB_OFFLINE=1` が有効になり、オンライン更新によるモデルコードの差し替わりを防ぐ。Qdrantの永続データ、インデックス状態SQLite、動画フレーム、ログも同じ `/home/rag/rag-runtime/` 内に保存する。
+`prepare-model-cache.py` はモデル準備中だけHubへの接続を許可し、固定版をキャッシュしてから各リポジトリの `main` 参照も固定コミットに合わせる。実際のインデックス・検索では `HF_HUB_OFFLINE=1` が有効になり、オンライン更新によるモデルコードの差し替わりを防ぐ。Qdrantの永続データ、インデックス状態SQLite、動画フレーム、ログも同じ `/home/argonaut/runtime/` 内に保存する。
 
 ## 環境の再構築
 
@@ -125,18 +126,18 @@ Get-Content .\README.md -Raw -Encoding UTF8 | codex exec -C . "READMEの手順�
 Codexは最初に `wsl.exe --version`、`wsl.exe --status`、`wsl.exe --help` とWindows側の `nvidia-smi` を確認する。`wsl.exe --help` に `--install --from-file`、`--manage`、`--cd` がない場合は停止する。`nvidia-smi` でCUDA 12.8に対応するWindowsドライバー（570.65以上）とGPUを確認できない場合も停止する。WSLやドライバーの導入・更新は行わない。リポジトリの場所がドライブ文字付きのローカルパスでない場合も停止する。すべての前提を確認してから、次のスクリプトを実行する。
 
 ```powershell
-$RagRoot = (Resolve-Path .\rag).Path
-& (Join-Path $RagRoot 'scripts\recreate.ps1') -RunSmokeTest
+$ProjectRoot = (Resolve-Path .).Path
+& (Join-Path $ProjectRoot 'scripts\recreate.ps1') -RunSmokeTest
 ```
 
 スモークテストが成功した後、同梱のTXT・画像・動画を初期インデックスに登録する。通常の差分更新を使い、既存のQdrantコレクションを消去する `--rebuild` は指定しない。
 
 ```powershell
-$RagRoot = (Resolve-Path .\rag).Path
-$DriveLetter = $RagRoot.Substring(0, 1).ToLowerInvariant()
-$RelativePath = $RagRoot.Substring(3).Replace('\', '/')
-$WslRagRoot = "/mnt/$DriveLetter/$RelativePath"
-wsl.exe --distribution RAG-Ubuntu --cd $WslRagRoot --user rag --exec /home/rag/rag-runtime/.venv/bin/python index.py data/rag-test-data
+$ProjectRoot = (Resolve-Path .).Path
+$DriveLetter = $ProjectRoot.Substring(0, 1).ToLowerInvariant()
+$RelativePath = $ProjectRoot.Substring(3).Replace('\', '/')
+$WslProjectRoot = "/mnt/$DriveLetter/$RelativePath"
+wsl.exe --distribution Argonaut --cd $WslProjectRoot --user argonaut --exec /home/argonaut/runtime/.venv/bin/python src/rag/index.py data/rag-test-data
 if ($LASTEXITCODE -ne 0) { throw '同梱テストデータのインデックス作成に失敗しました。' }
 ```
 
@@ -144,22 +145,22 @@ if ($LASTEXITCODE -ne 0) { throw '同梱テストデータのインデックス�
 
 ### セットアップスクリプトの処理
 
-スクリプトは自身の場所から `rag\` を特定する。
+スクリプトは自身の場所からリポジトリルートを特定する。
 
 ```powershell
-$RagRoot = (Resolve-Path .\rag).Path
-& (Join-Path $RagRoot 'scripts\recreate.ps1') -RunSmokeTest
+$ProjectRoot = (Resolve-Path .).Path
+& (Join-Path $ProjectRoot 'scripts\recreate.ps1') -RunSmokeTest
 ```
 
 スクリプトは次の処理を行う。
 
 1. WSLが利用可能か確認する。
-2. `RAG-Ubuntu` が未登録の場合、Ubuntu 24.04.5の公式WSLイメージを `rag\.bootstrap\` に取得し、SHA256を照合して `rag\.wsl\RAG-Ubuntu\` にWSL 2として登録する。
+2. `Argonaut` が未登録の場合、Ubuntu 24.04.5の公式WSLイメージを `.bootstrap\` に取得し、SHA256を照合して `.wsl\Argonaut\` にWSL 2として登録する。
 3. 登録済みの場合はWSLの登録先を照合する。登録先がプロジェクト外なら停止し、移動や削除をしない。
 4. WSL内でPython 3.12用venv、FFmpeg、ランタイム用ディレクトリを準備し、固定バージョンのPyTorch CUDA 12.8版と `requirements.lock` を導入する。
-5. `rag/.env` の `SHARE_DEVICES`（UNC）を `SHARE_MOUNTS`（WSL内のマウント先）へマウントし、`/etc/fstab` に起動時マウント設定を追加する。`.env` が無い場合や、`SEARCH_ROOTS`・`EXPLORER_ROOTS` のフォルダーが見つからない場合は停止する。
+5. `.env` の `SHARE_DEVICES`（UNC）を `SHARE_MOUNTS`（WSL内のマウント先）へマウントし、`/etc/fstab` に起動時マウント設定を追加する。`.env` が無い場合や、`SEARCH_ROOTS`・`EXPLORER_ROOTS` のフォルダーが見つからない場合は停止する。
 6. Jina CLIP v2と内部で使うJina/XLM-Rモデル・補助コードを固定リビジョンで取得し、以後のモデル実行をオフラインキャッシュに固定する。
-7. `RAG-Ubuntu` の既定ユーザーを `rag` にする。
+7. `Argonaut` の既定ユーザーを `argonaut` にする。
 8. `-RunSmokeTest` が指定された場合、WSL内の一時領域でTXT・画像・動画の登録と検索を行い、テスト用のQdrant/SQLite記録と入力ファイルを削除する。
 
 スクリプトはディストリビューションの登録解除、既存VHDXの削除、既存Ubuntuの変更を行わない。失敗時は表示されたエラーで停止する。登録済みディストリビューションのBasePathが異なる場合は、先にその状態を人が確認する。
@@ -175,15 +176,15 @@ Python依存関係は `requirements.lock` に固定する。CUDA版PyTorchには
 CLIコマンドを実行するPowerShellごとに、リポジトリのルートをカレントディレクトリにしてパス変数を設定する。以下の例はリポジトリの場所とドライブ文字を実行時に取得する。
 
 ```powershell
-$RagRoot = (Resolve-Path .\rag).Path
-$DriveLetter = $RagRoot.Substring(0, 1).ToLowerInvariant()
-$RelativePath = $RagRoot.Substring(3).Replace('\', '/')
-$WslRagRoot = "/mnt/$DriveLetter/$RelativePath"
+$ProjectRoot = (Resolve-Path .).Path
+$DriveLetter = $ProjectRoot.Substring(0, 1).ToLowerInvariant()
+$RelativePath = $ProjectRoot.Substring(3).Replace('\', '/')
+$WslProjectRoot = "/mnt/$DriveLetter/$RelativePath"
 ```
 
-標準の入力先は `rag/.env` の `SEARCH_ROOTS` に書いたフォルダーで、サブフォルダーを含めて登録する。同梱テストデータは `rag\data\rag-test-data\` にあり、必要ならCLIへ明示して登録できる。WSLでは共有を `.env` の `SHARE_MOUNTS`（例: `/mnt/share1`）にマウントする。共有のホスト名・共有名・フォルダー名は公開しないよう `rag/.env`（Git外）に書き、書式は `rag/.env.example` を参照する。共有がマウントされていない場合や対象フォルダーが見つからない場合、RAGは起動せずエラーにする。
+標準の入力先は `.env` の `SEARCH_ROOTS` に書いたフォルダーで、サブフォルダーを含めて登録する。同梱テストデータは `data\rag-test-data\` にあり、必要ならCLIへ明示して登録できる。WSLでは共有を `.env` の `SHARE_MOUNTS`（例: `/mnt/share1`）にマウントする。共有のホスト名・共有名・フォルダー名は公開しないよう `.env`（Git外）に書き、書式は `.env.example` を参照する。共有がマウントされていない場合や対象フォルダーが見つからない場合、RAGは起動せずエラーにする。
 
-### 共有フォルダーエクスプローラーの起動
+### ファイルマネージャーの起動
 
 ![リスト表示の例（左にサイドバーのフォルダーツリー、右に名前・更新日時・種類・サイズ・サムネイルの一覧）](docs/images/explorer-list.png)
 
@@ -263,12 +264,12 @@ $WslRagRoot = "/mnt/$DriveLetter/$RelativePath"
 | <img src="docs/images/icons/skip_previous.svg" width="20" alt=""> <img src="docs/images/icons/skip_next.svg" width="20" alt=""> | 前／次のコンテンツ | 前後の書庫・画像フォルダーへ |
 | <img src="docs/images/icons/close.svg" width="20" alt=""> ほか右の縦列 | 閉じる・削除・リネーム・★・コピー・移動・詳細 | 動画プレビューと同じ |
 
-RAG検索とは別に動く、共有フォルダーの閲覧・操作画面。`rag/.env` の `EXPLORER_ROOTS`（未設定なら `SEARCH_ROOTS`）に書いたフォルダーがその順にルート直下に並ぶ。一覧・操作・ファイル名検索はPython標準ライブラリだけで動き、モデルとQdrantは内容検索・RAG登録を初めて使ったときに起動する。
+RAG検索とは別に動く、共有フォルダーの閲覧・操作画面。`.env` の `EXPLORER_ROOTS`（未設定なら `SEARCH_ROOTS`）に書いたフォルダーがその順にルート直下に並ぶ。一覧・操作・ファイル名検索はPython標準ライブラリだけで動き、モデルとQdrantは内容検索・RAG登録を初めて使ったときに起動する。
 
-一覧はファイル台帳（`/home/rag/rag-runtime/file_ledger.sqlite3`、`scripts/update-ledger.py` で作成）から作る。台帳にないファイル（台帳更新後に増えたもの）や空のフォルダーは表示されない。削除・コピー・リネームは実ファイルと台帳（files・videos・scenes）の両方に反映する。途中で失敗した場合も、実際に消えた分・複製できた分を台帳に反映して、実ファイルとずれないようにする。台帳の場所は `explorer_server.py --ledger` で変えられる。
+一覧はファイル台帳（`/home/argonaut/runtime/file_ledger.sqlite3`、`scripts/update-ledger.py` で作成）から作る。台帳にないファイル（台帳更新後に増えたもの）や空のフォルダーは表示されない。削除・コピー・リネームは実ファイルと台帳（files・videos・scenes）の両方に反映する。途中で失敗した場合も、実際に消えた分・複製できた分を台帳に反映して、実ファイルとずれないようにする。台帳の場所は `src/file_manager/server.py --ledger` で変えられる。
 
 ```powershell
-& .\rag\scripts\start-explorer.ps1
+& .\scripts\start-file-manager.ps1
 ```
 
 既定のURLは `http://localhost:8766/`。ポートは `-Port` で変えられる。
@@ -278,7 +279,7 @@ RAG検索とは別に動く、共有フォルダーの閲覧・操作画面。`r
 - 各行の︙からは、その1件のコピー・削除・リネームができる
 - 削除はゴミ箱を通さない完全削除。同じ名前があるときは「名前 (2)」で貼り付ける
 - 共有フォルダー自体は削除もリネームもできず、ルート階層には貼り付けられない
-- 各ファイルの先頭の★は、RAG検索の★（`/home/rag/rag-runtime/ui_stars.json`）と共有する。ZIP内の★と、共有フォルダー外や台帳にないファイルの★は表示しない（保存ファイルには残る）
+- 各ファイルの先頭の★は、RAG検索の★（`/home/argonaut/runtime/ui_stars.json`）と共有する。ZIP内の★と、共有フォルダー外や台帳にないファイルの★は表示しない（保存ファイルには残る）
 - ★を押すと ☆（解除）・★・1〜10 のメニューが出て、選んだ段階にする（一覧・動画画像プレビュー・漫画ビューアー共通。今の段階に✔、外側タップ・Escで何もせず閉じる）。1〜10は色分けした丸の数字で出す。段階は★の記録の `level`（0＝★、1〜10）に保存し、段階のない古い★は★として扱う。★列で並べ替えると ☆<★<1<…<10 の順
 - 上部の★を押すと「★・1〜10・ALL」を選べる。★・数字はその段階のファイルだけを★を付けた新しい順に、ALLは共有フォルダー内の全ファイルをフォルダーを挟まず1階層に（名前順・所在フォルダー付き）表示する。選択中の★や数字をもう一度押すと絞り込みを解除し、元のフォルダーへ戻る
 - リスト表示では「種類」列（MP4・TXT・ZIP・PDF・JPGなど拡張子の大文字、フォルダー・共有フォルダー、拡張子なしはファイル）を出し、見出しで並べ替えられる。PCとスマホ横持ちだけで、スマホ縦持ち・グリッドでは出さない
@@ -291,7 +292,7 @@ RAG検索とは別に動く、共有フォルダーの閲覧・操作画面。`r
 - PCの動画プレビューも標準の操作バーを使わず、下端に自前のシークバー（経過・残り時間）・ミュート・音量スライダー・ウィンドウ表示⇔フルスクリーンの切り替えを出す（他のボタンと一緒にマウス停止で消える）。開くとページ全体のフルスクリーンになり、切り替えボタンでプレビューを閉じずにウィンドウ表示へ、もう一度押すとフルスクリーンへ戻る（Esc・✖はどちらでもプレビューを閉じる）。動画のクリックで再生／一時停止、ピクチャーインピクチャーは左上のボタン（PiP中にフルスクリーンが解けてもプレビューは閉じず、PiPから戻すとPiP前のフルスクリーン／ウィンドウ表示に戻す。ブラウザーがフルスクリーンにさせないときはウィンドウ表示）、再生速度は左上の速度ボタン
 - 動画プレビューの中央に、⟲10・⟲30・再生・⟳10・⟳30 を出す（スマホは上段 ⟲10・再生・⟳10、下段 ⟲30・⟳30。PCは ⟲10/⟲30 と ⟳10/⟳30 を縦に並べ、再生と⏮⏭は上下中央）。PCは←→・A/Dとマウスの戻る・進むボタンで30秒戻す・進め、Shift+←→・Shift+A/Dで前後の動画へ移る（画像は←→・A/Dでも前後）。PCの動画はスペースで再生／一時停止、↑↓とホイールで音量を5%ずつ上げ下げ（上げるとミュート解除、音量を画面上部に表示）。プレビュー表示中はTabでフォーカスを動かさない。PCの画像プレビューとコミックビュワーはCtrl＋ホイールでマウス位置を中心に等倍〜4倍で拡大縮小（画像プレビューは拡大中に左ドラッグで移動、前後の画像・閉じると等倍）
 - 削除ボタンを長押し（約0.5秒。PCは右クリック）すると、確認のうえ今いるフォルダーを中身ごと削除して親フォルダーへ移る（共有フォルダー自体・最上位・★/ALL/検索の表示中は削除しない）
-- PCは一覧の行を中クリック（ホイールボタン）すると新しいタブで開く（フォルダーはそのフォルダー、画像・動画・書庫は所在フォルダーでエクスプローラーのビュワー、他はファイル本体）。今のタブではその行を強調するだけ
+- PCは一覧の行を中クリック（ホイールボタン）すると新しいタブで開く（フォルダーはそのフォルダー、画像・動画・書庫は所在フォルダーでファイルマネージャーのビュワー、他はファイル本体）。今のタブではその行を強調するだけ
 - ★の隣のブックマークボタンで、今のフォルダー・選択・強調を記録して後から再現できる。強調項目（無ければ最初の選択項目）まで一覧をスクロールする（先頭の「新規追加」、以降は新しい順で10件分の高さ。保存はブラウザーのlocalStorageで、端末・ブラウザーごと）。右クリック（スマホは長押し）で名前の変更・削除
 - 削除・旗・移動のアイコンは、スマホは長押し、PCは右クリックで別の操作になる（アイコンが薄いときも使える）
 - フォルダーの︙メニュー、一覧の項目が無いところの右クリック（今のフォルダーが対象）、サイドバーの右クリックで「フォルダーを追加」（名前入力、作成後は移動せず強調）。︙メニューと空き部分では「フォルダーを開く」でPCのWindowsエクスプローラーで開く（スマホから押してもPC側で開く）。★/ALL/検索表示と共有フォルダー一覧の空き部分では押せない
@@ -309,9 +310,9 @@ RAG検索とは別に動く、共有フォルダーの閲覧・操作画面。`r
 - 上部の⋮の「設定」でテーマを「システム（OSの設定に従う）・ライト・ダーク」から選べる。選ぶとすぐ切り替わり、ブラウザーのlocalStorageに端末・ブラウザーごとに保存する（既定はシステム。スマホの縦持ちでは⋮を出さないので、横持ちで変える）
 - 「設定」の「サムネイルにファイル名を表示」をONにすると、2x2・3x3グリッドのサムネイルのあるファイルにもフォルダーと同じ半透明の帯で名前（最大2行）を重ねる（右下の種類アイコンは帯の中のアイコンに置き換わる）。既定はOFFで、テーマと同じくブラウザーごとに保存する
 
-#### エクスプローラーの検索（ファイル名＋内容）
+#### ファイルマネージャーの検索（ファイル名＋内容）
 
-上部の虫眼鏡ボタンで検索のモーダルを開いて入力すると、ファイル名検索と内容検索（エクスプローラー専用RAG）を同時に行い、結果をいつもの一覧に表示する。旧RAG（`ui_server.py`・`index.py`）とは別のQdrantコレクション `explorer_multimodal` と登録状態DB `/home/rag/rag-runtime/explorer_rag.sqlite3` を使い、旧RAGのコードには依存しない。
+上部の虫眼鏡ボタンで検索のモーダルを開いて入力すると、ファイル名検索と内容検索（ファイルマネージャー専用RAG）を同時に行い、結果をいつもの一覧に表示する。旧RAG（`ui_server.py`・`index.py`）とは別のQdrantコレクション `explorer_multimodal` と登録状態DB `/home/argonaut/runtime/explorer_rag.sqlite3` を使い、埋め込みモデルとQdrantの起動処理はRAG検索と共用する。
 
 - 範囲はモーダルの切り替えで「このフォルダー」（今のフォルダー配下、既定）と「全体」（全共有フォルダー）を選び、Enterか検索ボタンで検索する（外側・Esc・✖で何もせず閉じる）。モーダルには最後に検索した言葉と範囲が入っている（ブラウザーのlocalStorageで端末ごと）
 - 検索結果の表示中はパンくずが「検索: 言葉（範囲）✖」（類似検索は「似たもの: 見本（範囲）✖」）になる。言葉を押すと検索のモーダル、ダブルクリック（ダブルタップ）でパス入力欄、✖で検索をやめて検索前のフォルダーへ戻る
@@ -322,51 +323,52 @@ RAG検索とは別に動く、共有フォルダーの閲覧・操作画面。`r
 - 内容検索はファイル単位にまとめ、一致度と一致した位置を名前の下に出す。動画は一致した時刻から再生し、書庫（ZIP・RAR・7z）とPDFは一致したページから開く。書庫内のTXT・PDF・動画で一致した場合は書庫を開く
 - 各行の︙（PCは右クリックでも開く）に「似たものを検索」と、検索結果・★一覧では「所在フォルダーを開く」がある。検索結果の上でも削除・コピー・移動・リネーム・★はいつもどおり使える
 - ⋮メニューの「同期」はRAG対象の既存ファイルの大きさ・更新日時も確認し、同期で追加・更新・削除されたファイルだけを自動でRAGに反映する。「RAG登録」は台帳全体と登録状態を照合するため、既存台帳の未登録ファイルもまとめて登録できる
-- RAG登録はエクスプローラーとは別のプロセス（`rag/explorer_rag_worker.py`）で動くので、エクスプローラーを再起動・停止しても最後まで続く。二重起動はロックファイル、進み具合と結果は状態JSON（どちらも `/home/rag/rag-runtime/` の `explorer_rag_index.lock` / `explorer_rag_index.json`）で受け渡し、ログは `/home/rag/rag-runtime/logs/explorer-rag-index.log` に出る。登録は1ファイルごとに確定するので、途中で止まっても次のRAG登録で続きから進む
+- RAG登録はファイルマネージャーとは別のプロセス（`src/file_manager/rag_worker.py`）で動くので、ファイルマネージャーを再起動・停止しても最後まで続く。二重起動はロックファイル、進み具合と結果は状態JSON（どちらも `/home/argonaut/runtime/` の `explorer_rag_index.lock` / `explorer_rag_index.json`）で受け渡し、ログは `/home/argonaut/runtime/logs/explorer-rag-index.log` に出る。登録は1ファイルごとに確定するので、途中で止まっても次のRAG登録で続きから進む
 - 登録対象はTXT・画像（JPG・PNG・GIF・WebP・BMP）・動画・PDF・書庫。書庫は漫画ビュワーと同じページ順で画像を登録し、ZIP・RARの中のTXT・PDF・動画も登録する
 - Qdrantのポイントは内容ID（大きさと先頭・中央・末尾から計算）だけを持ち、パスは登録状態DBで引く。削除・移動・リネーム・コピーは登録状態DBの書き換えだけで済み、再ベクトル化しない。同じ内容のファイルはベクトルを共有し、どこからも参照されなくなった内容は次のRAG登録で消す
 - 同期からの登録に失敗したファイルは次の同期で再試行する。手動登録に失敗したファイルは次の「RAG登録」で再試行する。モデル・Qdrantを使えないときはファイル名検索だけ表示し、内容タブにエラーを出す
-- 登録状態DBの場所は `explorer_server.py --rag-state` で変えられる
-- 内容検索のモデルは `rag_poc.config` を読むため、`rag/.env` の `SEARCH_ROOTS` の共有がマウントされている必要がある（旧RAGを消すときにこの確認を外す）
+- 登録状態DBの場所は `src/file_manager/server.py --rag-state` で変えられる
+- 内容検索のモデルは `rag.config` を読むため、`.env` の `SEARCH_ROOTS` の共有がマウントされている必要がある（旧RAGを消すときにこの確認を外す）
 
 LAN内のスマホなどから開く場合は、管理者のPowerShellで次を一度実行する。LANのIPの `8766` をWSLのlocalhostへ転送し、同じサブネットからの受信だけを許可する。認証はないため、信頼できるLANでのみ使う。
 
 ```powershell
-& .\rag\scripts\enable-lan-explorer.ps1            # LANのIPは自動で選ぶ（-ListenAddressで指定も可）
-& .\rag\scripts\enable-lan-explorer.ps1 -Remove    # 解除
+& .\scripts\enable-lan-file-manager.ps1            # LANのIPは自動で選ぶ（-ListenAddressで指定も可）
+& .\scripts\enable-lan-file-manager.ps1 -Remove    # 解除
 ```
 
 ## 実装ファイル
 
-- `src/rag_poc/`: Embedding、ファイル分割、動画処理、Qdrant操作
+- `src/rag/`: Embedding、ファイル分割、動画処理、Qdrant操作
 - `requirements.txt`: 直接依存関係の許容範囲
 - `requirements.lock`: この再現対象環境で解決済みのPython全依存バージョン
 - `model-cache.json`: モデル・tokenizer・カスタムコードの固定リビジョン
-- `src/rag_poc/archive.py`: ZIPの検査と一時展開
-- `src/rag_poc/pdf.py`: PDFのページ画像化と一時画像の解放
+- `src/rag/archive.py`: ZIPの検査と一時展開
+- `src/rag/pdf.py`: PDFのページ画像化と一時画像の解放
 - `tests/test_video.py`: 動画末尾の時刻補正、重複排除、本来の抽出エラーを確認する隔離テスト
-- `explorer_server.py`・`explorer/`: RAG検索とは独立した共有フォルダーエクスプローラー
-- `tests/test_explorer.py`: エクスプローラーの一覧・削除・コピー・リネームと共有フォルダー外への操作拒否を確認するテスト
-- `src/rag_poc/explorer_rag/`: エクスプローラー専用RAG（`state.py` 登録状態DB、`names.py` ファイル名検索、`indexer.py` 台帳ベースの差分登録、`search.py` 内容・類似検索、`store.py` Qdrantコレクション、`embedder.py` モデルの共有、`job.py` 登録プロセスの起動と状態の受け渡し）
-- `explorer_rag_worker.py`: エクスプローラーから起動されるRAG登録プロセス（内部用）
-- `tests/test_explorer_rag.py`: ファイル名の正規化・範囲、操作の追従、差分登録・掃除、内容検索のまとめを確認するテスト（モデル・Qdrantは代替）
+- `src/file_manager/`: 共有フォルダーの一覧・ファイル操作・台帳
+- `src/viewer/`: ファイルマネージャーから開く画像・動画・書庫のプレビューと再生
+- `tests/test_file_manager.py`: ファイルマネージャーの一覧・削除・コピー・リネームと共有フォルダー外への操作拒否を確認するテスト
+- `src/file_manager/content_search/`: ファイルマネージャー専用RAG（`state.py` 登録状態DB、`names.py` ファイル名検索、`indexer.py` 台帳ベースの差分登録、`search.py` 内容・類似検索、`store.py` Qdrantコレクション、`embedder.py` モデルの共有、`job.py` 登録プロセスの起動と状態の受け渡し）
+- `src/file_manager/rag_worker.py`: ファイルマネージャーから起動されるRAG登録プロセス（内部用）
+- `tests/test_file_manager_content_search.py`: ファイル名の正規化・範囲、操作の追従、差分登録・掃除、内容検索のまとめを確認するテスト（モデル・Qdrantは代替）
 
-ZIP・PDF・動画の隔離テストはリポジトリルートから `python -B -m unittest discover -s rag/tests -v` で実行する。Python標準ライブラリのみを使い、テスト用ファイルは `rag/output/` の一時ディレクトリ内で作成・削除する。このコマンドの `python` はWindows側のPythonでも実行でき、モデルやQdrantへ接続しない。
+全テストは専用WSLでリポジトリルートから `/home/argonaut/runtime/.venv/bin/python -B -m unittest discover -s tests -v` を実行する。テスト用ファイルは `output/` の一時ディレクトリに置く。画像の検証にはPillowを使い、検索テストにはモデルとQdrantの代替を使う。
 
-実モデル・CUDA・Qdrantを使う動作確認では、Windows側の `python` ではなく、専用WSL内の `/home/rag/rag-runtime/.venv/bin/python` を使う。Windows側にPyTorchやQdrantの依存関係がないことは、WSLでの実環境テストを省く理由にはならない。既存のPhase 1スモークテストはTXT・画像・動画を確認する。ZIPの実環境確認では、ZIP登録後にテキスト・画像・動画の各検索と画面プレビューを個別に確認する。
+実モデル・CUDA・Qdrantを使う動作確認では、Windows側の `python` ではなく、専用WSL内の `/home/argonaut/runtime/.venv/bin/python` を使う。Windows側にPyTorchやQdrantの依存関係がないことは、WSLでの実環境テストを省く理由にはならない。既存のPhase 1スモークテストはTXT・画像・動画を確認する。ZIPの実環境確認では、ZIP登録後にテキスト・画像・動画の各検索と画面プレビューを個別に確認する。
 
 既存のスモークテストは次のコマンドで専用WSL内から実行する。
 
 ```powershell
-wsl.exe --distribution RAG-Ubuntu --cd $WslRagRoot --user rag --exec /home/rag/rag-runtime/.venv/bin/python scripts/smoke-test.py
+wsl.exe --distribution Argonaut --cd $WslProjectRoot --user argonaut --exec /home/argonaut/runtime/.venv/bin/python scripts/smoke-test.py
 ```
 
 セットアップスクリプトは次の順で動く。
 
 | スクリプト | 実行場所・役割 |
 | --- | --- |
-| `scripts/recreate.ps1` | Windows PowerShellから実行する入口。WSLの存在を確認し、Ubuntu未登録ならイメージのSHA256を検証して `rag\.wsl\` に登録する。登録済みならBasePathが指定場所か検査し、違えば停止する。続けてWSL構築スクリプトを呼び、既定ユーザーを `rag` にする。 |
-| `scripts/setup-wsl.sh` | 専用WSL内でrootとして実行。Windows共有をマウントして起動時設定し、Python 3.12 venv、FFmpeg、`rag` ユーザー、ランタイム用ディレクトリを準備する。pip、CUDA 12.8版PyTorch、`requirements.lock` の依存、モデルキャッシュ、Qdrant Server、既存DBのfloat16移行まで実行する。 |
+| `scripts/recreate.ps1` | Windows PowerShellから実行する入口。WSLの存在を確認し、Ubuntu未登録ならイメージのSHA256を検証して `.wsl\` に登録する。登録済みならBasePathが指定場所か検査し、違えば停止する。続けてWSL構築スクリプトを呼び、既定ユーザーを `argonaut` にする。 |
+| `scripts/setup-wsl.sh` | 専用WSL内でrootとして実行。Windows共有をマウントして起動時設定し、Python 3.12 venv、FFmpeg、`argonaut` ユーザー、ランタイム用ディレクトリを準備する。pip、CUDA 12.8版PyTorch、`requirements.lock` の依存、モデルキャッシュ、Qdrant Server、既存DBのfloat16移行まで実行する。 |
 | `scripts/prepare-model-cache.py` | `model-cache.json` の4つの固定コミットを読み、推論に必要なチェックポイント、tokenizer、カスタムコードをHFキャッシュに取得する。不要なONNX配布物は取得しない。 |
 | `scripts/smoke-test.py` | `-RunSmokeTest` のとき実行。一時TXT・画像・動画で登録と各種検索、動画時刻を確認し、自分が作成したファイルとQdrant/SQLite記録を削除する。 |
 | `scripts/prepare-qdrant-server.py` | Serverを配置・起動して旧Local DBをfloat16へ移行する。`--start-only` は配置済みServerの起動だけを行う。 |
@@ -384,7 +386,7 @@ wsl.exe --distribution RAG-Ubuntu --cd $WslRagRoot --user rag --exec /home/rag/r
 
 リポジトリの `LICENSE` は、このプロジェクトで作成したソースコードと文書を対象とするMITライセンスである。第三者素材には個別のライセンスや権利条件が適用され、MITライセンスの対象には含めない。Jina CLIP v2、Python依存ライブラリ、テストデータ、画面キャプチャなどが該当する。Jina CLIP v2はCC BY-NC 4.0で、商用利用できない。
 
-エクスプローラーの画面アイコンは、Googleの [Material Symbols](https://github.com/google/material-design-icons)（Rounded・太さ400、`@material-symbols/svg-400` 0.49.0、Apache License 2.0）のSVGパスを `rag/explorer/icons.js` に埋め込んで使っている。
+ファイルマネージャーの画面アイコンは、Googleの [Material Symbols](https://github.com/google/material-design-icons)（Rounded・太さ400、`@material-symbols/svg-400` 0.49.0、Apache License 2.0）のSVGパスを `src/file_manager/ui/icons.js` に埋め込んで使っている。
 
 ## 参照元
 

@@ -1,0 +1,95 @@
+/* 連続再生（左上）: 動画・汎用と、コミックビュワー（画像・書庫）で出す。 */
+.overlay-autoplay {
+  position: absolute;
+  top: calc(env(safe-area-inset-top, 0px) + 32px);
+  left: calc(env(safe-area-inset-left, 0px) + 8px);
+  z-index: 1;
+  display: none;
+  gap: 6px;
+}
+
+.media-overlay.has-video .overlay-autoplay,
+.media-overlay.has-generic .overlay-autoplay,
+.media-overlay.comic-overlay .overlay-autoplay {
+  display: flex;
+}
+
+/* 再生速度は動画のときだけ出す（汎用ビュワーでは出さない）。 */
+.media-overlay:not(.has-video) .speed-button {
+  display: none;
+}
+
+/* 汎用ビュワー: 種類アイコンを画面中央に大きく出し、その下にファイル名を出す。 */
+.overlay-media video[hidden] {
+  display: none;
+}
+
+.overlay-media .generic-view {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  gap: 16px;
+  width: 100%;
+  height: 100%;
+  padding: 0 16px;
+  box-sizing: border-box;
+}
+
+.overlay-media .generic-view .generic-icon {
+  width: min(50vw, 50dvh);
+  height: min(50vw, 50dvh);
+  object-fit: contain;
+}
+
+.overlay-media .generic-view .generic-name {
+  max-width: 100%;
+  color: #fff;
+  font-size: 18px;
+  text-align: center;
+  overflow-wrap: anywhere;
+}
+
+/* 画像は1枚ずつ表示するので、ページ番号は出さない。 */
+.media-overlay.comic-overlay.comic-images .comic-counter {
+  display: none;
+}
+
+.overlay-autoplay .overlay-button {
+  width: 30px;
+  height: 30px;
+}
+
+.overlay-autoplay .overlay-icon {
+  width: 20px;
+  height: 20px;
+}
+
+/* 再生速度ボタン: 丸の中に今の速度を文字で出す。 */
+.speed-button {
+  font: 700 10px sans-serif;
+  white-space: nowrap;
+}
+
+@media (pointer: coarse) {
+  .speed-button {
+    font-size: 13px;
+  }
+}
+
+.autoplay-toggle[aria-pressed="true"] {
+  background: var(--accent);
+}
+
+@media (pointer: coarse) {
+  .overlay-autoplay .overlay-button {
+    width: 44px;
+    height: 44px;
+  }
+
+  .overlay-autoplay .overlay-icon {
+    width: 30px;
+    height: 30px;
+  }
+}
+

@@ -1,0 +1,313 @@
+/* 音量を変えたときの表示（画面上部の中央に短く出す）。 */
+.overlay-volume {
+  position: absolute;
+  top: 16px;
+  left: 50%;
+  z-index: 2;
+  padding: 6px 14px;
+  border-radius: 8px;
+  background: rgba(0, 0, 0, 0.6);
+  color: #fff;
+  font-size: 1.1rem;
+  pointer-events: none;
+  transform: translateX(-50%);
+}
+
+.overlay-volume[hidden] {
+  display: none;
+}
+
+/* 自前のシークバー: 動画だけ（PC・タッチ端末とも。標準の操作バーは使わない）。 */
+.overlay-seek {
+  display: none;
+}
+
+/* PCだけの部品（ミュート・音量・ウィンドウ表示⇔フルスクリーン）。 */
+@media (pointer: coarse) {
+  .overlay-seek .pc-only {
+    display: none;
+  }
+}
+
+.pip-button[hidden] {
+  display: none;
+}
+
+.media-overlay:not(.has-video) .pip-button {
+  display: none;
+}
+
+@media (pointer: coarse) {
+  /* 線の中心を下端から max(37px, ホームバー＋16px) に置く（iPhone横向きで標準のシークバーより15px上）。 */
+  /* 幅は左右の端から8pxまで（iボタンはこの上）。触れる範囲は高さ44px。 */
+  .media-overlay.has-video .overlay-seek {
+    position: absolute;
+    left: 8px;
+    right: 8px;
+    bottom: calc(max(37px, env(safe-area-inset-bottom, 0px) + 16px) - 22px);
+    z-index: 1;
+    display: flex;
+    align-items: center;
+    gap: 10px;
+    height: 44px;
+  }
+}
+
+/* PCの下端バー: 下端から8px、左右16pxに置き、下に薄い影を敷いて白い文字・線を見やすくする。 */
+@media (pointer: fine) {
+  .media-overlay.has-video .overlay-seek {
+    position: absolute;
+    left: 0;
+    right: 0;
+    bottom: 0;
+    z-index: 1;
+    display: flex;
+    align-items: center;
+    gap: 12px;
+    height: 56px;
+    padding: 0 16px 8px;
+    background: linear-gradient(transparent, rgba(0, 0, 0, 0.55));
+  }
+}
+
+.overlay-seek-time {
+  flex-shrink: 0;
+  color: #fff;
+  font-size: 13px;
+  font-variant-numeric: tabular-nums;
+  text-shadow: 0 0 3px rgba(0, 0, 0, 0.8);
+}
+
+.overlay-seek-track {
+  position: relative;
+  flex: 1;
+  height: 44px;
+  touch-action: none; /* ドラッグを画面のスクロール・拡大に取られない */
+  cursor: pointer;
+}
+
+/* 線（約4px）: 未再生は半透明、再生済みは白。 */
+.overlay-seek-rail {
+  position: absolute;
+  top: 50%;
+  left: 0;
+  right: 0;
+  height: 4px;
+  border-radius: 2px;
+  background: rgba(255, 255, 255, 0.35);
+  transform: translateY(-50%);
+  overflow: hidden;
+}
+
+.overlay-seek-fill {
+  width: 0;
+  height: 100%;
+  background: #fff;
+}
+
+/* ノブ: 直径20pxの白丸（PCは14px）。 */
+.overlay-seek-knob {
+  position: absolute;
+  top: 50%;
+  left: 0;
+  width: 20px;
+  height: 20px;
+  border-radius: 50%;
+  background: #fff;
+  box-shadow: 0 0 4px rgba(0, 0, 0, 0.5);
+  transform: translate(-50%, -50%);
+  pointer-events: none;
+}
+
+@media (pointer: fine) {
+  .overlay-seek-knob {
+    width: 14px;
+    height: 14px;
+  }
+}
+
+/* PCの下端バーのボタン（ミュート・ウィンドウ表示⇔フルスクリーン）と音量スライダー。 */
+.overlay-bar-button {
+  display: inline-flex;
+  flex-shrink: 0;
+  align-items: center;
+  justify-content: center;
+  width: 36px;
+  height: 36px;
+  padding: 0;
+  border: none;
+  border-radius: 50%;
+  background: transparent;
+  color: #fff;
+  cursor: pointer;
+}
+
+.overlay-bar-button:hover {
+  background: rgba(255, 255, 255, 0.15);
+}
+
+.overlay-bar-button .overlay-icon {
+  width: 26px;
+  height: 26px;
+  filter: drop-shadow(0 0 2px rgba(0, 0, 0, 0.8));
+}
+
+.overlay-volume-slider {
+  flex-shrink: 0;
+  width: 96px;
+  accent-color: #fff;
+  cursor: pointer;
+}
+
+@media (pointer: coarse) {
+  /* 標準の音量ボタンがなくなるので、右の縦列（✖先頭・同じ間隔）と左上の列を上端から8pxに置く。 */
+  .overlay-actions {
+    top: calc(env(safe-area-inset-top, 0px) + 8px);
+  }
+
+  .overlay-actions .overlay-close {
+    margin-bottom: 0;
+  }
+
+  .media-overlay .overlay-autoplay {
+    top: calc(env(safe-area-inset-top, 0px) + 8px);
+  }
+
+  /* iボタン: 右の縦列から外し、右端8px・シークバーの触れる範囲の3px上に置く（動画・汎用・画像・コミックとも）。 */
+  .overlay-corner {
+    position: absolute;
+    right: 8px;
+    bottom: calc(max(37px, env(safe-area-inset-bottom, 0px) + 16px) + 25px);
+    z-index: 1;
+    display: flex;
+  }
+
+  .overlay-corner .overlay-button {
+    width: 44px;
+    height: 44px;
+  }
+
+  .overlay-corner .overlay-icon {
+    width: 30px;
+    height: 30px;
+  }
+
+  /* コミックの中央カードは画面の上下左右中央（⏮⏭と同じ高さ）に置き、⏮⏭の間に収まる幅（最大224px＝ボタン4個）にする。
+     ボタンが増えたら折り返して上下に伸び、中央のまま。 */
+  .media-overlay .comic-card {
+    top: 50%;
+    max-width: 224px;
+    transform: translate(-50%, -50%);
+  }
+}
+
+/* 横持ちなど高さが足りない画面は、右の縦列の間隔を詰めてiボタンと重ならないようにする。 */
+@media (pointer: coarse) and (max-height: 400px) {
+  .overlay-actions {
+    gap: 0;
+  }
+
+  /* iボタンはノブ（半径10px）の3px上まで下げる（シークバーの触れる範囲に少しかかる分はiボタンを優先）。 */
+  .overlay-corner {
+    bottom: calc(max(37px, env(safe-area-inset-bottom, 0px) + 16px) + 13px);
+  }
+}
+
+/* 再生操作（上段 ⟲10・再生・⟳10、下段 ⟲30・⟳30）。動画のときだけ2段まとめて画面の上下中央に出す。 */
+.overlay-playback {
+  display: none;
+}
+
+/* スマホ: ボタン56px・列の間隔16px・段の間隔12px。 */
+.media-overlay.has-video .overlay-playback {
+  position: absolute;
+  top: 50%;
+  left: 50%;
+  z-index: 1;
+  display: grid;
+  grid-template-columns: repeat(3, auto);
+  column-gap: 16px;
+  row-gap: 12px;
+  transform: translate(-50%, -50%);
+}
+
+/* ⟳30は⟳10の真下（3列目）に置く。 */
+.overlay-forward30 {
+  grid-column: 3;
+}
+
+/* スマホ: ▶は2段の真ん中の高さ（2段ぶんの中央）に置く（⟲10の下に⟲30・⟳10の下に⟳30）。 */
+@media (pointer: coarse) {
+  #overlay-back10,
+  #overlay-back30 {
+    grid-column: 1;
+  }
+
+  #overlay-play {
+    grid-column: 2;
+    grid-row: 1 / span 2;
+    align-self: center;
+  }
+}
+
+.overlay-play-button {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 56px;
+  height: 56px;
+  padding: 0;
+  border: none;
+  background: transparent;
+  color: #fff;
+  cursor: pointer;
+  filter: drop-shadow(0 0 3px rgba(0, 0, 0, 0.6));
+}
+
+.overlay-play-button .overlay-icon {
+  width: 48px;
+  height: 48px;
+}
+
+.overlay-play-button .play-shape {
+  fill: currentColor;
+  stroke: none;
+}
+
+/* スマホ: ⏮⏭は▶と同じ2段の真ん中の高さ（画面の縦中央）で、横は (56px＋16px)×2。 */
+/* 汎用・画像・コミックビュワーの⏮⏭も動画プレビューと同じ位置に置く。 */
+.media-overlay.has-video .overlay-nav-prev,
+.media-overlay.has-video .overlay-nav-next,
+.media-overlay.has-generic .overlay-nav-prev,
+.media-overlay.has-generic .overlay-nav-next,
+.media-overlay.comic-overlay .overlay-nav-prev,
+.media-overlay.comic-overlay .overlay-nav-next {
+  top: 50%;
+}
+
+/* スマホ: ⏮⏭は中央の再生ボタン類と同じ大きさ（枠56px・アイコン48px）。 */
+@media (pointer: coarse) {
+  .overlay-nav {
+    width: 56px;
+    height: 56px;
+  }
+
+  .overlay-nav .overlay-icon {
+    width: 48px;
+    height: 48px;
+  }
+}
+
+.media-overlay.has-video .overlay-nav-prev,
+.media-overlay.has-generic .overlay-nav-prev,
+.media-overlay.comic-overlay .overlay-nav-prev {
+  transform: translate(calc(-50% - 144px), -50%);
+}
+
+.media-overlay.has-video .overlay-nav-next,
+.media-overlay.has-generic .overlay-nav-next,
+.media-overlay.comic-overlay .overlay-nav-next {
+  transform: translate(calc(-50% + 144px), -50%);
+}
+
+

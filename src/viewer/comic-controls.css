@@ -1,0 +1,279 @@
+/* ★: 付いている・★一覧表示中は黄色で塗りつぶす。 */
+.star-toggle[aria-pressed="true"] {
+  color: var(--star);
+}
+
+
+/* 削除は注意カラー（赤背景・白アイコン）。 */
+.overlay-button.danger {
+  background: #d32f2f;
+  color: #fff;
+}
+
+/* ✖と🗑の間は約16px（gap 3px＋13px）あける。 */
+.overlay-close {
+  margin-bottom: 13px;
+}
+
+/* ⏮⏭: 標準の⟲10・⟳10（中央から±78px・アイコン約26px）の外側へ同じ間隔で置く。 */
+.overlay-nav {
+  position: absolute;
+  top: 50%;
+  left: 50%;
+  z-index: 1;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 44px;
+  height: 44px;
+  padding: 0;
+  border: none;
+  background: transparent;
+  color: #fff;
+  filter: drop-shadow(0 0 3px rgba(0, 0, 0, 0.6));
+}
+
+.overlay-nav .overlay-icon {
+  width: 26px;
+  height: 26px;
+  fill: currentColor;
+}
+
+.overlay-nav-prev {
+  transform: translate(calc(-50% - 156px), -50%);
+}
+
+.overlay-nav-next {
+  transform: translate(calc(-50% + 156px), -50%);
+}
+
+/* 先頭・末尾では薄くして押せなくする。 */
+.overlay-nav:disabled {
+  opacity: 0.35;
+}
+
+/* フェード対象（✖🗑✏⏮⏭）。重ね表示に controls-hidden が付くと一緒に消える。 */
+.overlay-fade {
+  transition: opacity 0.3s ease;
+}
+
+.media-overlay.controls-hidden .overlay-fade {
+  opacity: 0;
+  pointer-events: none;
+}
+
+/* コミックビュワー: 1ページは画面いっぱい、見開きは2ページを中央で突き合わせる（右綴じ）。 */
+/* 表示枠: はみ出した部分は隠す（拡大・移動はpanzoomが行う）。 */
+.comic-pages {
+  width: 100%;
+  height: 100%;
+  overflow: hidden;
+  touch-action: none;
+}
+
+/* 拡大・移動する対象。右綴じのため右から左へ並べる。 */
+.comic-stage {
+  display: flex;
+  flex-direction: row-reverse;
+  width: 100%;
+  height: 100%;
+}
+
+.comic-pages img {
+  display: block;
+  width: 100%;
+  height: 100%;
+  min-width: 0;
+  object-fit: contain;
+  user-select: none;
+  -webkit-user-drag: none;
+}
+
+.comic-pages.spread img {
+  width: 50%;
+}
+
+/* 右ページは左寄せ、左ページは右寄せにして綴じ目で接するようにする。 */
+.comic-pages.spread img:first-child {
+  object-position: left center;
+}
+
+.comic-pages.spread img:last-child {
+  object-position: right center;
+}
+
+/* ページ番号（下中央）。 */
+.comic-counter {
+  position: absolute;
+  bottom: calc(env(safe-area-inset-bottom, 0px) + 12px);
+  left: 50%;
+  z-index: 1;
+  transform: translateX(-50%);
+  padding: 4px 12px;
+  border-radius: 12px;
+  background: rgba(0, 0, 0, 0.55);
+  color: #fff;
+  font-size: 14px;
+  pointer-events: none;
+}
+
+/* 見開き表示中は本アイコンを強調する。 */
+.comic-menu .overlay-button[aria-pressed="true"] {
+  color: var(--accent);
+}
+
+/* メニュー: 上部右寄せの横一列（①見開き・②フィット・③タップエリア設定・フルスクリーン・④✖）。 */
+.comic-menu {
+  position: absolute;
+  top: calc(env(safe-area-inset-top, 0px) + 12px);
+  right: calc(env(safe-area-inset-right, 0px) + 12px);
+  z-index: 1;
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: flex-end;
+  gap: 8px;
+  max-width: calc(100% - 24px - env(safe-area-inset-left, 0px) - env(safe-area-inset-right, 0px));
+}
+
+/* ★が付いているときは黄色（強調色より優先する）。 */
+.comic-menu .star-toggle[aria-pressed="true"] {
+  color: var(--star);
+}
+
+/* ✖だけ少し離して誤タップを防ぐ。 */
+.comic-menu .comic-menu-close {
+  margin-left: 16px;
+}
+
+/* 横フィット: 幅いっぱいに広げ、上下はドラッグで動かして読む。 */
+.comic-pages.fit-width .comic-stage {
+  align-items: flex-start;
+  height: auto;
+}
+
+.comic-pages.fit-width img {
+  height: auto;
+}
+
+/* ビュワー表示中はページ全体を黒にする（iPhone横持ちのノッチ側の余白も黒にする）。 */
+html.comic-open,
+html.comic-open body {
+  background: #000;
+}
+
+/* モーダル（dialog）を開いている間は、下のページをスクロールさせない（モーダルの中はスクロールできる）。 */
+/* スクロールバーの幅は常に確保し、止めたときにバーが消えて全体が広がる（拡大して見える）のを防ぐ。 */
+html {
+  scrollbar-gutter: stable;
+}
+
+/* 動画プレビュー・漫画ビューアー・フルスクリーンの間は幅を確保しない（右端に空きが残り、縦のアイコンが欠けるため）。 */
+html:fullscreen,
+html.comic-open,
+html:has(.media-overlay:not([hidden])) {
+  scrollbar-gutter: auto;
+}
+
+html:has(dialog[open]),
+html:has(dialog[open]) body {
+  overflow: hidden;
+}
+
+dialog {
+  overscroll-behavior: contain;
+}
+
+/* タップエリア設定: ページの上に黒一色で重ねる。 */
+.comic-tap-editor {
+  position: absolute;
+  inset: 0;
+  z-index: 2;
+  background: #000;
+  touch-action: none;
+}
+
+.comic-tap-editor[hidden] {
+  display: none;
+}
+
+.comic-tap-close {
+  position: absolute;
+  top: calc(env(safe-area-inset-top, 0px) + 12px);
+  right: calc(env(safe-area-inset-right, 0px) + 12px);
+  z-index: 2;
+}
+
+/* エリア: 中央にコンボボックスを置く。 */
+.tap-cell {
+  position: absolute;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  box-sizing: border-box;
+}
+
+.tap-cell select {
+  max-width: calc(100% - 8px);
+  padding: 4px 6px;
+  border: 1px solid var(--accent);
+  border-radius: 6px;
+  background: #fff;
+  color: #000;
+  font-size: 14px;
+}
+
+/* 線: 見た目3px・つかめる幅24px。青＝左・赤＝右・紫＝上・緑＝下（Penpotのデザインどおり）。 */
+.tap-line {
+  position: absolute;
+  z-index: 1;
+  /* 全体のborder-boxだと色を塗る中身の幅が0になるため、中身＋つかむ余白で数える。 */
+  box-sizing: content-box;
+  background-clip: content-box;
+}
+
+.tap-line-x1,
+.tap-line-x2 {
+  top: 0;
+  bottom: 0;
+  width: 3px;
+  padding: 0 10.5px;
+  transform: translateX(-50%);
+  cursor: ew-resize;
+}
+
+.tap-line-y1,
+.tap-line-y2 {
+  left: 0;
+  right: 0;
+  height: 3px;
+  padding: 10.5px 0;
+  transform: translateY(-50%);
+  cursor: ns-resize;
+}
+
+.tap-line-x1 {
+  background-color: #001dff;
+}
+
+.tap-line-x2 {
+  background-color: #ff0000;
+}
+
+.tap-line-y1 {
+  background-color: #e800ff;
+}
+
+.tap-line-y2 {
+  background-color: #00ff16;
+}
+
+/* ビュワー内ではブラウザのピンチ拡大・スクロールを止める（画像の拡大はpanzoomが行う）。 */
+.comic-overlay {
+  touch-action: none;
+}
+
+/* 拡大部品が表示枠にフォーカスを当てても枠線を出さない。 */
+.comic-pages:focus {
+  outline: none;
+}
+
