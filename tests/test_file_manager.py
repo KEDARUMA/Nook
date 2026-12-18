@@ -943,14 +943,21 @@ class ExplorerTests(unittest.TestCase):
         before = explorer.tag_view(self.roots, None, storage.load(self.stars_path), [])
         self.assertEqual(before["assignments"][clip], ["legacy-0"])
         self.assertEqual(before["assignments"][file], ["legacy-11"])
+        self.assertTrue(all(tag["textColor"] == "#ffffff" for tag in before["tags"]))
         created = edit(action="create", path=file, name="試しタグ", color="#abcdef", pattern="zebra")
         tag_id = created["assignments"][file][-1]
+        self.assertEqual(next(tag for tag in created["tags"] if tag["id"] == tag_id)["textColor"], "#ffffff")
         self.assertIn("legacy-11", created["assignments"][file])
         edit(action="assign", path=clip, id=tag_id, checked=True)
         edit(action="assign", path=clip, id="legacy-1", checked=True)
+        edit(action="style", id=tag_id, color="#abcdef", pattern="zebra", textColor="#123456")
         edit(action="style", id=tag_id, color="#fedcba", pattern="rainbow")
         stored = storage.load(self.stars_path)
         self.assertEqual((stored["tags"][tag_id]["color"], stored["tags"][tag_id]["pattern"]), ("#fedcba", "rainbow"))
+        self.assertEqual(stored["tags"][tag_id]["textColor"], "#123456")
+        with self.assertRaises(explorer.ExplorerError):
+            edit(action="style", id=tag_id, color="#fedcba", pattern="rainbow", textColor="red")
+        self.assertEqual(storage.load(self.stars_path), stored)
         selected = explorer.tag_view(self.roots, self.connection, stored, ["legacy-1", tag_id])
         self.assertEqual([entry["path"] for entry in selected["entries"]], [clip])
         scoped = explorer.tag_view(self.roots, self.connection, stored, [tag_id], "0/sub")
@@ -991,6 +998,34 @@ class ExplorerTests(unittest.TestCase):
         assigned = edit(action="assign", paths=[memo, clip], id="legacy-1", checked=False)["assignments"]
         self.assertEqual(assigned[memo], [new_tag])
         self.assertEqual(assigned[clip], ["legacy-0", new_tag])
+
+    def test_tag_background_patterns_preserve_second_color(self):
+        """2色の柄を保存でき、旧タグや柄を切り替えたタグも読み込める。"""
+        self.prepare_stars()
+        file = "0/memo.txt"
+        created = explorer.tag_action(self.roots, self.connection, self.stars_path, {
+            "action": "create", "path": file, "name": "背景テスト", "color": "#abcdef",
+            "secondaryColor": "#102030", "pattern": "gradient-down-right",
+        })
+        tag_id = created["assignments"][file][-1]
+        catalog = {tag["id"]: tag for tag in created["tags"]}
+        self.assertEqual(catalog["legacy-0"]["secondaryColor"], "#303744")
+        self.assertEqual(catalog[tag_id]["secondaryColor"], "#102030")
+        for pattern in (
+            "gradient-down-left", "gradient-down", "gradient-right", "gradient-radial",
+            "checkerboard", "diamond-checkerboard", "dots", "zebra", "solid",
+        ):
+            with self.subTest(pattern=pattern):
+                explorer.tag_action(self.roots, self.connection, self.stars_path, {
+                    "action": "style", "id": tag_id, "color": "#abcdef", "pattern": pattern,
+                })
+                stored = explorer.tag_store.load(self.stars_path)["tags"][tag_id]
+                self.assertEqual((stored["pattern"], stored["secondaryColor"]), (pattern, "#102030"))
+        with self.assertRaises(explorer.ExplorerError):
+            explorer.tag_action(self.roots, self.connection, self.stars_path, {
+                "action": "style", "id": tag_id, "color": "#abcdef", "secondaryColor": "red", "pattern": "checkerboard",
+            })
+        self.assertEqual(explorer.tag_store.load(self.stars_path)["tags"][tag_id], stored)
 
     def test_locate_path_formats(self):
         """パス入力は共有フォルダー名から・Linuxの実パス・UNCを受け付け、前後の引用符と空白を除く。"""

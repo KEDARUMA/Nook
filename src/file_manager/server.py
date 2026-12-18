@@ -3153,6 +3153,14 @@ LEGACY_TAGS = {
 }
 # 定数: タグ名の自動色に使う配色。画面の新規タグのプレビューと揃える。
 TAG_COLORS = ("#3475d1", "#2d8e74", "#a66a2a", "#9256bd", "#c44865", "#247d9d", "#6c802f", "#bd5133")
+# 定数: 新規タグと文字色を持たない旧タグの既定色。
+TAG_DEFAULT_TEXT_COLOR = "#ffffff"
+# 定数: 2色を使う背景の初期色と、保存できる背景の種類。
+TAG_DEFAULT_SECONDARY_COLOR = "#303744"
+TAG_PATTERNS = (
+    "solid", "rainbow", "zebra", "gradient-down-right", "gradient-down-left",
+    "gradient-down", "gradient-right", "gradient-radial", "checkerboard", "diamond-checkerboard", "dots",
+)
 
 
 def _legacy_levels(star: dict) -> list[int]:
@@ -3253,8 +3261,10 @@ def _star_level_query(value: str) -> int | None:
 
 def _tag_catalog(data: dict) -> dict[str, dict]:
     """旧タグも含めた定義と、保存済みの最終利用時刻を返す。"""
-    catalog = {tag_id: {**tag} for tag_id, tag in LEGACY_TAGS.items()}
-    catalog.update(data.get("tags", {}))
+    catalog = {
+        tag_id: {"textColor": TAG_DEFAULT_TEXT_COLOR, "secondaryColor": TAG_DEFAULT_SECONDARY_COLOR, **tag}
+        for tag_id, tag in {**LEGACY_TAGS, **data.get("tags", {})}.items()
+    }
     for star in data["stars"]:
         if "tag_ids" in star or not star.get("starred_at"):
             continue
@@ -3366,12 +3376,18 @@ def tag_action(roots: list[Path], connection: sqlite3.Connection, stars_path: Pa
             elif previous is None:
                 raise ExplorerError("編集するタグが見つかりません", 404)
             color = body.get("color") or TAG_COLORS[sum(map(ord, previous["name"])) % len(TAG_COLORS)]
+            text_color = body.get("textColor", previous.get("textColor", TAG_DEFAULT_TEXT_COLOR))
+            secondary_color = body.get("secondaryColor", previous.get("secondaryColor", TAG_DEFAULT_SECONDARY_COLOR))
             pattern = body.get("pattern", "solid")
-            if not isinstance(color, str) or not re.fullmatch(r"#[0-9a-fA-F]{6}", color) or pattern not in (
-                "solid", "rainbow", "zebra",
-            ):
+            if not isinstance(color, str) or not re.fullmatch(r"#[0-9a-fA-F]{6}", color) or pattern not in TAG_PATTERNS:
                 raise ExplorerError("タグの色または背景柄が不正です")
-            definitions[tag_id] = {**previous, "color": color, "pattern": pattern}
+            if not isinstance(text_color, str) or not re.fullmatch(r"#[0-9a-fA-F]{6}", text_color):
+                raise ExplorerError("タグの文字色が不正です")
+            if not isinstance(secondary_color, str) or not re.fullmatch(r"#[0-9a-fA-F]{6}", secondary_color):
+                raise ExplorerError("タグの背景色2が不正です")
+            definitions[tag_id] = {
+                **previous, "color": color, "secondaryColor": secondary_color, "textColor": text_color, "pattern": pattern,
+            }
             if action == "create":
                 _set_file_tags(data["stars"], {key: [*assigned, tag_id] for key, assigned in assignments.items()})
         elif action == "assign":

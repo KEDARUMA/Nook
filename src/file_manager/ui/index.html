@@ -158,15 +158,25 @@
         <h2 id="tag-editor-title">新規タグ</h2>
         <label>タグ名 <input id="tag-editor-name" required maxlength="80"></label>
         <div class="tag-menu-tools">
-          <label>色 <input id="tag-editor-color" type="color"></label>
-          <button id="tag-editor-auto" type="button">自動色</button>
-          <label>背景
+          <label>背景色1 <input id="tag-editor-color" type="color"></label>
+          <button id="tag-editor-auto" type="button">背景色自動</button>
+          <label>文字色 <input id="tag-editor-text-color" type="color" value="#ffffff"></label>
+          <label>背景の柄
             <select id="tag-editor-pattern">
               <option value="solid">単色</option>
               <option value="rainbow">虹</option>
-              <option value="zebra">ゼブラ</option>
+              <option value="zebra" data-secondary>ゼブラ</option>
+              <option value="gradient-down-right" data-secondary>グラデーション（左上 → 右下）</option>
+              <option value="gradient-down-left" data-secondary>グラデーション（右上 → 左下）</option>
+              <option value="gradient-down" data-secondary>グラデーション（上 → 下）</option>
+              <option value="gradient-right" data-secondary>グラデーション（左 → 右）</option>
+              <option value="gradient-radial" data-secondary>グラデーション（中心 → 外側）</option>
+              <option value="checkerboard" data-secondary>チェック柄</option>
+              <option value="diamond-checkerboard" data-secondary>ひし形チェック柄</option>
+              <option value="dots" data-secondary>ドット柄</option>
             </select>
           </label>
+          <label id="tag-editor-secondary-field" hidden>背景色2 <input id="tag-editor-secondary-color" type="color" value="#303744"></label>
         </div>
         <div id="tag-editor-preview" class="tag-editor-preview"></div>
         <p id="tag-editor-status" role="status" hidden></p>
@@ -183,7 +193,6 @@
 
     <ul id="row-menu" class="row-menu" role="menu" hidden>
       <li><button class="tool-menu-item" type="button" role="menuitem" data-action="tags"><svg class="overlay-icon" data-icon="tag" aria-hidden="true"></svg><span>タグを編集</span></button></li>
-      <li><button class="tool-menu-item" type="button" role="menuitem" data-action="event-reference"><span>Eventトリマーの見本にする</span></button></li>
       <li>
         <button class="tool-menu-item" type="button" role="menuitem" data-action="copy" title="宛先へコピー（長押し・右クリックで履歴から）">
           <svg class="overlay-icon" data-icon="content_copy" aria-hidden="true"></svg>

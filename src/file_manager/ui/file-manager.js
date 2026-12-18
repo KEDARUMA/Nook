@@ -2007,8 +2007,6 @@ function openRowMenu(entry, anchor) {
   const extension = entry.name.split(".").pop().toLowerCase();
   elements.rowMenu.querySelector('[data-action="similar"]').closest("li").hidden =
     entry.is_dir || !SIMILAR_EXTENSIONS.includes(extension);
-  elements.rowMenu.querySelector('[data-action="event-reference"]').closest("li").hidden =
-    entry.is_dir || !SIMILAR_EXTENSIONS.includes(extension);
   elements.rowMenu.querySelector('[data-action="locate"]').closest("li").hidden = state.mode === "folder" && state.similarGroups === null;
   // フォルダーの追加はフォルダーだけ。Windowsで開くはフォルダー・ファイルとも（ファイルは選んだ状態で所在フォルダーを開く）。
   elements.rowMenu.querySelector('[data-action="mkdir"]').closest("li").hidden = !entry.is_dir;
@@ -2061,7 +2059,6 @@ elements.rowMenu.addEventListener("click", (event) => {
   const entry = state.menuEntry;
   closeRowMenu();
   if (button.dataset.action === "tags") openTagMenu(entry);
-  if (button.dataset.action === "event-reference") openEventTrimmer(entry.path);
   if (button.dataset.action === "copy") transferEntries([entry.path], "copy");
   if (button.dataset.action === "move") transferEntries([entry.path], "move");
   if (button.dataset.action === "delete") deleteEntries([entry.path]);
@@ -3730,11 +3727,10 @@ async function changeEventTrimmer(body, file = null) {
   }
 }
 
-// 関数: 上部の⋮またはファイルのメニューから設定一覧を開く。
-function openEventTrimmer(reference = "") {
+// 関数: 上部の⋮からEventトリマーの設定一覧を開く。
+function openEventTrimmer() {
   setToolMenuOpen(false);
-  if (reference) setEventDraft({ reference });
-  else if (!eventScopeSelected) setEventScope(state.lastFolderPath || null);
+  if (!eventScopeSelected) setEventScope(state.lastFolderPath || null);
   eventTrimmerError = "";
   if (!eventTrimmer.dialog.open) eventTrimmer.dialog.showModal();
   pollEventTrimmer();

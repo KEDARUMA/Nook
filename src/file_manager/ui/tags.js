@@ -7,7 +7,8 @@ const TAG_SEGMENTER = typeof Intl.Segmenter === "function" ? new Intl.Segmenter(
 const tagUI = Object.fromEntries([
   "filter-button", "menu", "menu-title", "menu-list", "menu-status", "menu-folder", "menu-scope",
   "menu-create", "search", "sort", "editor", "editor-title", "editor-form", "editor-name",
-  "editor-color", "editor-pattern", "editor-auto", "editor-preview", "editor-status", "editor-save", "editor-close",
+  "editor-color", "editor-secondary-color", "editor-secondary-field", "editor-text-color", "editor-pattern",
+  "editor-auto", "editor-preview", "editor-status", "editor-save", "editor-close",
 ].map((key) => [key, document.getElementById(`tag-${key}`)]));
 
 // 状態: サーバーのタグ一覧・割り当てと、開いているダイアログの選択。
@@ -71,6 +72,8 @@ function tagChip(tag, compact = false) {
   chip.className = "file-tag";
   chip.dataset.pattern = tag.pattern;
   chip.style.setProperty("--tag-color", tag.color);
+  chip.style.setProperty("--tag-color-secondary", tag.secondaryColor ?? "");
+  chip.style.color = tag.textColor ?? "";
   chip.title = tag.name;
   chip.textContent = compact ? compactTagName(tag.name) : tag.name;
   return chip;
@@ -346,6 +349,8 @@ function openTagEditor(tag = null) {
   tagUI["editor-name"].value = tag?.name ?? tagUI.search.value.trim();
   tagUI["editor-name"].readOnly = Boolean(tag);
   tagUI["editor-color"].value = tag?.color ?? automaticTagColor(tagUI["editor-name"].value);
+  tagUI["editor-secondary-color"].value = tag?.secondaryColor ?? tagUI["editor-secondary-color"].defaultValue;
+  tagUI["editor-text-color"].value = tag?.textColor ?? "#ffffff";
   tagUI["editor-pattern"].value = tag?.pattern ?? "solid";
   setTagNotice(tagUI["editor-status"], "");
   renderTagPreview();
@@ -356,14 +361,18 @@ function openTagEditor(tag = null) {
 function renderTagPreview() {
   const name = tagUI["editor-name"].value.trim();
   if (tagAutomaticColor) tagUI["editor-color"].value = automaticTagColor(name);
+  tagUI["editor-secondary-field"].hidden = !tagUI["editor-pattern"].selectedOptions[0].hasAttribute("data-secondary");
   tagUI["editor-preview"].replaceChildren(tagChip({
     name, color: tagUI["editor-color"].value, pattern: tagUI["editor-pattern"].value,
+    textColor: tagUI["editor-text-color"].value, secondaryColor: tagUI["editor-secondary-color"].value,
   }));
 }
 
 tagUI["menu-create"].addEventListener("click", () => openTagEditor());
 tagUI["editor-name"].addEventListener("input", renderTagPreview);
 tagUI["editor-pattern"].addEventListener("change", renderTagPreview);
+tagUI["editor-text-color"].addEventListener("input", renderTagPreview);
+tagUI["editor-secondary-color"].addEventListener("input", renderTagPreview);
 tagUI["editor-color"].addEventListener("input", () => {
   tagAutomaticColor = false;
   renderTagPreview();
@@ -392,6 +401,7 @@ tagUI["editor-form"].addEventListener("submit", async (event) => {
     await refreshTags([], {
       action: tagEditing ? "style" : "create", id: tagEditing?.id, paths: tagPaths,
       name: tagUI["editor-name"].value, color: tagUI["editor-color"].value, pattern: tagUI["editor-pattern"].value,
+      textColor: tagUI["editor-text-color"].value, secondaryColor: tagUI["editor-secondary-color"].value,
     });
     if (!tagEditing) tagUI.search.value = "";
     tagUI.editor.close();
