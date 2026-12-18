@@ -10,6 +10,8 @@
     <meta name="mobile-web-app-capable" content="yes" />
     <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent" />
     <meta name="apple-mobile-web-app-title" content="Nook" />
+    <script src="/locale.js"></script>
+    <script src="/i18n.js"></script>
     <!-- 保存したテーマ（ライト・ダーク）を描画前に当てて、白→黒のちらつきを出さない。システムは何も付けない -->
     <script>
       try {
@@ -405,6 +407,10 @@
           <button value="close" type="submit" class="info-close" aria-label="閉じる" title="閉じる"><svg class="overlay-icon" data-icon="close" aria-hidden="true"></svg></button>
         </div>
         <fieldset class="settings-group">
+          <legend>表示言語</legend>
+          <select id="nook-language" name="nook-language" aria-label="表示言語"></select>
+        </fieldset>
+        <fieldset class="settings-group">
           <legend>テーマ</legend>
           <label class="settings-choice"><input type="radio" name="theme" value="system" /> システム</label>
           <label class="settings-choice"><input type="radio" name="theme" value="light" /> ライト</label>
@@ -521,6 +527,7 @@
 
     <!-- 画像の拡大・慣性つき移動（anvaka/panzoom 9.4.3、MITライセンス、同梱） -->
     <script src="/vendor/anvaka-panzoom.min.js"></script>
+    <script>applyNookLanguage();</script>
     <script src="/icons.js"></script>
     <script src="/tags.js"></script>
     <script src="/explorer.js"></script>

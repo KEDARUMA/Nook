@@ -56,7 +56,7 @@
         <svg class="overlay-icon" data-icon="skip_next" aria-hidden="true"></svg>
       </button>
       <!-- 再生操作（上段 ⟲10・再生/一時停止・⟳10、下段 ⟲30・⟳30）。動画のときだけ画面中央に出す -->
-      <div class="overlay-playback overlay-fade">
+      <div class="overlay-playback overlay-fade" dir="ltr">
         <button id="overlay-back10" class="overlay-play-button" type="button" aria-label="10秒戻す" title="10秒戻す">
           <svg class="overlay-icon" data-icon="replay_10" aria-hidden="true"></svg>
         </button>
@@ -74,7 +74,7 @@
         </button>
       </div>
       <!-- シークバー（動画だけ。左に経過時間・右に残り時間。PCは右にミュート・音量・ウィンドウ表示⇔フルスクリーンも置く） -->
-      <div class="overlay-seek overlay-fade">
+      <div class="overlay-seek overlay-fade" dir="ltr">
         <span id="overlay-seek-current" class="overlay-seek-time">00:00</span>
         <div id="overlay-seek-track" class="overlay-seek-track" role="slider" aria-label="再生位置" aria-valuemin="0" aria-valuemax="0" aria-valuenow="0">
           <div class="overlay-seek-rail"><div id="overlay-seek-fill" class="overlay-seek-fill"></div></div>

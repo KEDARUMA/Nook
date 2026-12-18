@@ -54,7 +54,7 @@ function updatePlayButton() {
   const video = overlay.media.querySelector("video");
   const paused = !video || video.paused;
   setIcon(overlay.playButton.querySelector("svg"), paused ? PLAY_ICON : PAUSE_ICON);
-  overlay.playButton.title = paused ? "再生" : "一時停止";
+  overlay.playButton.title = paused ? nookText("再生") : nookText("一時停止");
   overlay.playButton.setAttribute("aria-label", overlay.playButton.title);
 }
 
@@ -132,7 +132,7 @@ function moveContent(step) {
   const { prev, next } = siblingMedia(current);
   const target = step < 0 ? prev : next;
   if (!target) {
-    showStatus(step > 0 ? "最後の項目です" : "最初の項目です");
+    showStatus(step > 0 ? nookText("最後の項目です") : nookText("最初の項目です"));
     return;
   }
   showContent(target);
@@ -220,7 +220,7 @@ function playVideo(video) {
   const entry = overlayEntry;
   const path = entry ? displayPath(entry.path) : "";
   // 修復の確認はプレビューでは出さない（一覧から開くときに調べる）。
-  const fail = (error) => showStatus(`再生できません: ${path} ${error.message}`, true);
+  const fail = (error) => showStatus(nookText`再生できません: ${path} ${nookMessage(error.message)}`, true);
   video.play().catch((error) => {
     if (error.name !== "NotAllowedError" || video.muted) {
       fail(error);
@@ -242,23 +242,23 @@ async function confirmRepairVideo(entry, info) {
   const path = displayPath(entry.path);
   elements.repairMessage.textContent =
     {
-      motion: `「${path}」は3コマ周期で動きに偏りがあります。対象の区間を補間して滑らかにしますか？` +
-        "音声はそのままコピーします。映像の見え方が変わる場合があり、検証後に元のファイルを置き換えます。",
-      retime: `「${path}」はフレーム間隔が繰り返し乱れています。音声をそのままコピーし、映像を等間隔に並べ直しますか？` +
-        "映像を再エンコードするため画質が変わる場合があり、検証後に元のファイルを置き換えます。",
-      transcode: `「${path}」は映像の形式（${info.video_codec}）がブラウザで再生できません。H.264へ変換して修復しますか？` +
-        "画質が少し変わり、元のファイルは変換したものに置き換わります。長い動画は時間がかかります。",
-      remux: `「${path}」は中身の形式（MPEG-TS）が合わず再生できません。画質を変えずにmp4へ詰め替えて修復しますか？元のファイルは修復したものに置き換わります。`,
+      motion: nookText`「${path}」は3コマ周期で動きに偏りがあります。対象の区間を補間して滑らかにしますか？` +
+        nookText("音声はそのままコピーします。映像の見え方が変わる場合があり、検証後に元のファイルを置き換えます。"),
+      retime: nookText`「${path}」はフレーム間隔が繰り返し乱れています。音声をそのままコピーし、映像を等間隔に並べ直しますか？` +
+        nookText("映像を再エンコードするため画質が変わる場合があり、検証後に元のファイルを置き換えます。"),
+      transcode: nookText`「${path}」は映像の形式（${info.video_codec}）がブラウザで再生できません。H.264へ変換して修復しますか？` +
+        nookText("画質が少し変わり、元のファイルは変換したものに置き換わります。長い動画は時間がかかります。"),
+      remux: nookText`「${path}」は中身の形式（MPEG-TS）が合わず再生できません。画質を変えずにmp4へ詰め替えて修復しますか？元のファイルは修復したものに置き換わります。`,
     }[info.kind];
   if ((await showDialog(elements.repairDialog)) !== "ok") return false;
-  showStatus(info.kind === "remux" ? "修復中…" : "映像を再エンコードして修復中…（長い動画は時間がかかります）");
+  showStatus(info.kind === "remux" ? nookText("修復中…") : nookText("映像を再エンコードして修復中…（長い動画は時間がかかります）"));
   try {
     await callApi("/api/video/repair", { path: entry.path, kind: info.kind });
   } catch (error) {
-    showStatus(`修復できません: ${path} ${error.message}`, true);
+    showStatus(nookText`修復できません: ${path} ${nookMessage(error.message)}`, true);
     return false;
   }
-  showStatus(`「${entry.name}」を修復しました`);
+  showStatus(nookText`「${entry.name}」を修復しました`);
   await loadView();
   return true;
 }
@@ -274,11 +274,11 @@ async function repairEntry(entry) {
   try {
     info = await callApi(`/api/video/repairable?${new URLSearchParams({ path: entry.path, motion: "1" })}`);
   } catch (error) {
-    showStatus(`修復できるか調べられません: ${displayPath(entry.path)} ${error.message}`, true);
+    showStatus(nookText`修復できるか調べられません: ${displayPath(entry.path)} ${nookMessage(error.message)}`, true);
     return;
   }
   if (!info.repairable) {
-    showStatus(`「${entry.name}」は修復の対象ではありません`, true);
+    showStatus(nookText`「${entry.name}」は修復の対象ではありません`, true);
     return;
   }
   await confirmRepairVideo(entry, info);
@@ -319,7 +319,7 @@ function saveVideoSpeed(speed) {
 function updateSpeedButton() {
   const speed = overlayVideo()?.playbackRate ?? loadVideoSpeed();
   overlay.speedButton.textContent = `${speed}x`;
-  overlay.speedButton.title = `再生速度（${speed}x）`;
+  overlay.speedButton.title = nookText`再生速度（${speed}x）`;
   overlay.speedButton.setAttribute("aria-label", overlay.speedButton.title);
 }
 
@@ -418,7 +418,7 @@ function createOverlayVideo() {
 // 定数: 連続再生の設定の保存キーと、切り替えの順（この動画→全体→ランダム）。
 const AUTOPLAY_KEY = "explorer-autoplay";
 const AUTOPLAY_MODES = ["one", "list", "shuffle"];
-const AUTOPLAY_LABELS = { one: "このコンテンツを連続再生", list: "全体を連続再生", shuffle: "全体をランダム再生" };
+const AUTOPLAY_LABELS = { one: nookText("このコンテンツを連続再生"), list: nookText("全体を連続再生"), shuffle: nookText("全体をランダム再生") };
 // 定数: 連続再生の切り替えボタンの絵（この動画は1回繰り返し、全体は再生リスト、ランダムはシャッフル）。
 const AUTOPLAY_ICONS = {
   one: "repeat_one",
@@ -457,10 +457,10 @@ function updateAutoplayButtons() {
     [comicAutoplay.toggle, comicAutoplay.mode],
   ]) {
     toggle.setAttribute("aria-pressed", String(autoplay.on));
-    toggle.title = autoplay.on ? "連続再生をOFFにする" : "連続再生をONにする";
+    toggle.title = autoplay.on ? nookText("連続再生をOFFにする") : nookText("連続再生をONにする");
     toggle.setAttribute("aria-label", toggle.title);
     mode.disabled = !autoplay.on;
-    mode.title = `${AUTOPLAY_LABELS[autoplay.mode]}（タップで切り替え）`;
+    mode.title = nookText`${AUTOPLAY_LABELS[autoplay.mode]}（タップで切り替え）`;
     mode.setAttribute("aria-label", mode.title);
     setIcon(mode.querySelector("svg"), AUTOPLAY_ICONS[autoplay.mode]);
   }
@@ -582,7 +582,7 @@ function toggleAutoplay() {
   saveAutoplay();
   updateAutoplayButtons();
   resetSlideTimer();
-  showStatus(autoplay.on ? `連続再生ON（${AUTOPLAY_LABELS[autoplay.mode]}）` : "連続再生OFF");
+  showStatus(autoplay.on ? nookText`連続再生ON（${AUTOPLAY_LABELS[autoplay.mode]}）` : nookText("連続再生OFF"));
 }
 
 // 関数: 連続再生の切り替え（このコンテンツ→全体→ランダム）を進める。
@@ -740,7 +740,7 @@ function openOverlay(entry, startTime = 0, { switching = false } = {}) {
 // 関数: ビュワー用にページ全体をフルスクリーンにする（動画・汎用とコミックビュワーを行き来しても解除されない）。
 function requestViewerFullscreen() {
   const root = document.documentElement;
-  return root.requestFullscreen ? root.requestFullscreen() : Promise.reject(new Error("非対応のブラウザです"));
+  return root.requestFullscreen ? root.requestFullscreen() : Promise.reject(new Error(nookText("非対応のブラウザです")));
 }
 
 // 関数: フルスクリーン中にトースト・メニューを置く場所（ページ全体のフルスクリーンならbody）。
@@ -962,7 +962,7 @@ function updateVolumeControls(video) {
   if (IS_TOUCH || !video) return;
   const silent = video.muted || video.volume === 0;
   overlay.muteButton.replaceChildren(createIcon(silent ? "volume_off" : "volume_up", "overlay-icon"));
-  overlay.muteButton.title = video.muted ? "ミュート解除" : "ミュート";
+  overlay.muteButton.title = video.muted ? nookText("ミュート解除") : nookText("ミュート");
   overlay.muteButton.setAttribute("aria-label", overlay.muteButton.title);
   overlay.volumeSlider.value = String(Math.round((video.muted ? 0 : video.volume) * 100));
 }
@@ -996,7 +996,7 @@ let pipWasFullscreen = null;
 function updateScreenButton() {
   const full = Boolean(document.fullscreenElement);
   overlay.screenButton.replaceChildren(createIcon(full ? "fullscreen_exit" : "fullscreen", "overlay-icon"));
-  overlay.screenButton.title = full ? "ウィンドウ表示" : "フルスクリーン";
+  overlay.screenButton.title = full ? nookText("ウィンドウ表示") : nookText("フルスクリーン");
   overlay.screenButton.setAttribute("aria-label", overlay.screenButton.title);
 }
 
@@ -1009,7 +1009,7 @@ overlay.screenButton.addEventListener("click", () => {
       overlayWindowedByButton = false;
     });
   } else {
-    requestViewerFullscreen().catch((error) => showStatus(`フルスクリーンにできません: ${error.message}`, true));
+    requestViewerFullscreen().catch((error) => showStatus(nookText`フルスクリーンにできません: ${nookMessage(error.message)}`, true));
   }
 });
 
@@ -1045,7 +1045,7 @@ overlay.pipButton.addEventListener("click", async () => {
       video.webkitSetPresentationMode(inPip ? "inline" : "picture-in-picture");
     }
   } catch (error) {
-    showStatus(`ピクチャーインピクチャーにできません: ${error.message}`, true);
+    showStatus(nookText`ピクチャーインピクチャーにできません: ${nookMessage(error.message)}`, true);
   }
 });
 
@@ -1061,7 +1061,7 @@ let overlayWheelTimer = null;
 // 関数: 今の音量（ミュート中はその旨）を画面上部に短く出す。
 function showOverlayVolume(video) {
   const percent = Math.round(video.volume * 100);
-  overlay.volumeLabel.textContent = video.muted ? `ミュート（音量 ${percent}%）` : `音量 ${percent}%`;
+  overlay.volumeLabel.textContent = video.muted ? nookText`ミュート（音量 ${percent}%）` : nookText`音量 ${percent}%`;
   overlay.volumeLabel.hidden = false;
   clearTimeout(overlayVolumeTimer);
   overlayVolumeTimer = setTimeout(() => (overlay.volumeLabel.hidden = true), OVERLAY_VOLUME_LABEL_DELAY);
@@ -1234,7 +1234,7 @@ overlay.deleteButton.addEventListener("click", async () => {
   if (!entry || entry.operationStatus) return;
   const grouping = state.similarGroups;
   await withControlsPaused(async () => {
-    elements.confirmMessage.textContent = `「${entry.name}」を完全に削除します。元に戻せません。`;
+    elements.confirmMessage.textContent = nookText`「${entry.name}」を完全に削除します。元に戻せません。`;
     elements.confirmList.replaceChildren();
     if ((await showDialog(elements.confirmDialog)) !== "ok") return;
     if (entry.operationStatus) return;
@@ -1243,12 +1243,12 @@ overlay.deleteButton.addEventListener("click", async () => {
     const targetPath = (next || prev)?.path;
     try {
       const data = await callApi("/api/delete", { paths: [entry.path] });
-      if (!data.results[0].ok) throw new Error(data.results[0].error);
+      if (!data.results[0].ok) throw new Error(nookMessage(data.results[0].error));
       state.checked.delete(entry.path);
       // 削除済みのファイルを読み続けないよう、再読み込み中は止めておく。
       overlayVideo()?.pause();
-      await refreshAfterFileOperation(grouping, data.results, "削除");
-      showStatus(`「${entry.name}」を削除しました`);
+      await refreshAfterFileOperation(grouping, data.results, "削除済み");
+      showStatus(nookText`「${entry.name}」を削除しました`);
       // 削除中に✖で閉じられていたら何もしない。
       if (overlayEntry !== entry) return;
       const target = targetPath && state.entries.find((item) => item.path === targetPath);
@@ -1258,8 +1258,8 @@ overlay.deleteButton.addEventListener("click", async () => {
       }
       showContent(target);
     } catch (error) {
-      showStatus(error.message, true);
-      alert(error.message);
+      showStatus(nookMessage(error.message), true);
+      alert(nookMessage(error.message));
     }
   });
 });
@@ -1319,29 +1319,29 @@ async function moveOverlayEntry() {
 // 関数: ファイルの詳細（パス・種類・コーデックなど）をダイアログで出す。閉じるまで待つ。
 async function showFileInfo(entry) {
   if (!entry) return;
-  elements.infoBody.replaceChildren(document.createTextNode("調べています…"));
+  elements.infoBody.replaceChildren(document.createTextNode(nookText("調べています…")));
   const closed = showDialog(elements.infoDialog);
   try {
     const data = await callApi(`/api/info?path=${encodeURIComponent(entry.path)}`);
     const nodes = [];
     for (const section of data.sections || []) {
       const title = document.createElement("h3");
-      title.textContent = section.title;
+      title.textContent = nookText(section.title);
       const table = document.createElement("table");
       table.className = "info-table";
       for (const [label, value] of section.items) {
         const row = table.insertRow();
         const head = document.createElement("th");
-        head.textContent = label;
+        head.textContent = nookText(label);
         const cell = row.insertCell();
-        cell.textContent = value;
+        cell.textContent = label === "種類" ? nookText(value) : value;
         row.prepend(head);
       }
       nodes.push(title, table);
     }
     elements.infoBody.replaceChildren(...nodes);
   } catch (error) {
-    elements.infoBody.replaceChildren(document.createTextNode(`詳細を読み込めません: ${error.message}`));
+    elements.infoBody.replaceChildren(document.createTextNode(nookText`詳細を読み込めません: ${nookMessage(error.message)}`));
   }
   await closed;
 }
@@ -1375,10 +1375,10 @@ overlay.renameButton.addEventListener("click", async () => {
         overlayEntry = state.entries.find((item) => item.path === overlayEntry.path) || overlayEntry;
         updateNavButtons();
       }
-      showStatus(`「${entry.name}」を「${newName}」に変更しました`);
+      showStatus(nookText`「${entry.name}」を「${newName}」に変更しました`);
     } catch (error) {
-      showStatus(error.message, true);
-      alert(error.message);
+      showStatus(nookMessage(error.message), true);
+      alert(nookMessage(error.message));
     }
   });
 });
@@ -1569,7 +1569,7 @@ const COMIC_MENU_ITEMS = [
   {
     id: "prevZip",
     // idは保存済みのタップエリア設定と合わせるため据え置く（中身は種類を問わない前後の項目）。
-    label: "前のコンテンツ",
+    label: nookText("前のコンテンツ"),
     icon: () => COMIC_ICONS.prevZip,
     disabled: () => !siblingMedia(comicState.entry).prev,
     // ボタンは⏮⏭と重なるので中央カードには出さない（タップエリアへの割り当てでは使える）。
@@ -1578,7 +1578,7 @@ const COMIC_MENU_ITEMS = [
   },
   {
     id: "nextZip",
-    label: "次のコンテンツ",
+    label: nookText("次のコンテンツ"),
     icon: () => COMIC_ICONS.nextZip,
     disabled: () => !siblingMedia(comicState.entry).next,
     hidden: () => true,
@@ -1586,7 +1586,7 @@ const COMIC_MENU_ITEMS = [
   },
   {
     id: "spread",
-    label: "見開き／シングル",
+    label: nookText("見開き／シングル"),
     icon: () => COMIC_ICONS.spread,
     pressed: () => comicState.spread,
     // 画像は1枚ずつ表示するので見開きは出さない。
@@ -1595,14 +1595,14 @@ const COMIC_MENU_ITEMS = [
   },
   {
     id: "fit",
-    label: "横／縦フィット",
+    label: nookText("横／縦フィット"),
     icon: () => (comicState.fitWidth ? COMIC_ICONS.fitWidth : COMIC_ICONS.fitHeight),
-    title: () => (comicState.fitWidth ? "横フィット（縦フィットにする）" : "縦フィット（横フィットにする）"),
+    title: () => (comicState.fitWidth ? nookText("横フィット（縦フィットにする）") : nookText("縦フィット（横フィットにする）")),
     run: () => toggleComicFit(),
   },
   {
     id: "pages",
-    label: "ページ選択",
+    label: nookText("ページ選択"),
     icon: () => COMIC_ICONS.pages,
     disabled: () => !comicState.count,
     // 画像は1枚ずつ表示するのでページ選択は出さない。
@@ -1611,22 +1611,22 @@ const COMIC_MENU_ITEMS = [
   },
   {
     id: "tapArea",
-    label: "タップエリア設定",
+    label: nookText("タップエリア設定"),
     icon: () => (IS_TOUCH ? COMIC_ICONS.tapArea : COMIC_ICONS.tapAreaGrid),
     run: () => openTapEditor(),
   },
   {
     id: "fullscreen",
-    label: "フルスクリーン／普通",
+    label: nookText("フルスクリーン／普通"),
     icon: () => (document.fullscreenElement ? COMIC_ICONS.exitFullscreen : COMIC_ICONS.fullscreen),
-    title: () => (document.fullscreenElement ? "普通の表示にする" : "フルスクリーンにする"),
+    title: () => (document.fullscreenElement ? nookText("普通の表示にする") : nookText("フルスクリーンにする")),
     // ホーム画面から開いている（すでに全画面）ときは出さない。
     available: () => !IS_STANDALONE,
     run: () => toggleComicFullscreen(),
   },
   {
     id: "star",
-    label: "タグを編集",
+    label: nookText("タグを編集"),
     className: "tag-toggle",
     icon: () => COMIC_ICONS.tag,
     pressed: () => tagsForFile(comicState.entry?.path).length > 0,
@@ -1634,7 +1634,7 @@ const COMIC_MENU_ITEMS = [
   },
   {
     id: "copyTo",
-    label: "宛先へコピー",
+    label: nookText("宛先へコピー"),
     icon: () => COMIC_ICONS.copyTo,
     disabled: () => !state.destination,
     run: () => transferComic("copy"),
@@ -1643,7 +1643,7 @@ const COMIC_MENU_ITEMS = [
   },
   {
     id: "moveTo",
-    label: "宛先へ移動",
+    label: nookText("宛先へ移動"),
     icon: () => COMIC_ICONS.moveTo,
     disabled: () => !state.destination,
     run: () => transferComic("move"),
@@ -1652,27 +1652,27 @@ const COMIC_MENU_ITEMS = [
   },
   {
     id: "info",
-    label: "詳細",
+    label: nookText("詳細"),
     icon: () => COMIC_ICONS.info,
     disabled: () => !comicState.entry,
     run: () => showFileInfo(comicState.entry),
   },
   {
     id: "rename",
-    label: "リネーム",
+    label: nookText("リネーム"),
     icon: () => COMIC_ICONS.rename,
     run: () => renameComic(),
   },
   {
     id: "delete",
-    label: "削除",
+    label: nookText("削除"),
     className: "danger",
     icon: () => COMIC_ICONS.delete,
     run: () => deleteComic(),
   },
   {
     id: "close",
-    label: "閉じる",
+    label: nookText("閉じる"),
     icon: () => COMIC_ICONS.close,
     run: () => closeComic(),
   },
@@ -1687,9 +1687,9 @@ function comicMenuItems() {
 function tapAreaActions() {
   return [
     { id: "none", label: "-", run: () => {} },
-    { id: "next", label: "次ページ", run: () => moveComic(1) },
-    { id: "prev", label: "前ページ", run: () => moveComic(-1) },
-    { id: "menu", label: "メニュー", run: () => toggleComicControls() },
+    { id: "next", label: nookText("次ページ"), run: () => moveComic(1) },
+    { id: "prev", label: nookText("前ページ"), run: () => moveComic(-1) },
+    { id: "menu", label: nookText("メニュー"), run: () => toggleComicControls() },
     ...comicMenuItems(),
   ];
 }
@@ -1740,7 +1740,7 @@ function saveTapArea(orientation, area) {
     all[orientation] = area;
     localStorage.setItem(TAP_AREA_STORAGE_KEY, JSON.stringify(all));
   } catch {
-    showStatus("タップエリアを保存できませんでした", true);
+    showStatus(nookText("タップエリアを保存できませんでした"), true);
   }
 }
 
@@ -1953,7 +1953,7 @@ function comicImage(page) {
   if (!item) {
     const image = new Image();
     image.decoding = "async";
-    image.alt = `${page + 1}ページ`;
+    image.alt = nookText`${page + 1}ページ`;
     image.src = comicPageUrl(page);
     // 読めない・展開できない画像も、ページ送りが止まらないよう完了扱いにする。
     item = { page, image, ready: image.decode().catch(() => {}) };
@@ -1979,7 +1979,7 @@ function moveComic(step) {
   if (!count) return;
   const target = step > 0 ? index + comicGroup(index).length : comicPrevIndex(index);
   if (target < 0 || target >= count) {
-    showStatus(step > 0 ? "最後のページです" : "最初のページです");
+    showStatus(step > 0 ? nookText("最後のページです") : nookText("最初のページです"));
     return;
   }
   comicState.index = target;
@@ -2004,13 +2004,13 @@ function toggleComicFit() {
 function toggleComicFullscreen() {
   if (!document.fullscreenEnabled) {
     alert(
-      "このブラウザはフルスクリーンに対応していません。\n" +
-        "Safariの共有ボタン →「ホーム画面に追加」を選び、ホーム画面のアイコンから開くと、アドレスバーなしの全画面で表示できます。",
+      nookText("このブラウザはフルスクリーンに対応していません。\n") +
+        nookText("Safariの共有ボタン →「ホーム画面に追加」を選び、ホーム画面のアイコンから開くと、アドレスバーなしの全画面で表示できます。"),
     );
     return;
   }
   if (document.fullscreenElement) document.exitFullscreen().catch(() => {});
-  else requestViewerFullscreen().catch((error) => showStatus(`フルスクリーンにできません: ${error.message}`, true));
+  else requestViewerFullscreen().catch((error) => showStatus(nookText`フルスクリーンにできません: ${nookMessage(error.message)}`, true));
 }
 
 // 関数: ボタンとページ番号を表示し、3秒後に消す。withCardなら中央カードも出す
@@ -2139,7 +2139,7 @@ async function loadComic(entry, startPage = 0) {
   Object.assign(comicState, { entry, images: null, count: 0, index: 0, parity: 1, key: "" });
   comic.stage.replaceChildren();
   clearComicImages();
-  comic.counter.textContent = "展開中…";
+  comic.counter.textContent = nookText("展開中…");
   // 展開中はアイコンを消していても「展開中…」を見せる。
   comic.root.classList.add("comic-loading");
   comic.root.classList.remove("comic-images");
@@ -2157,7 +2157,7 @@ async function loadComic(entry, startPage = 0) {
       comic.root.classList.remove("comic-loading");
       closeComic();
     }
-    showStatus(error.message, true);
+    showStatus(nookMessage(error.message), true);
     return;
   }
   // 展開中に✖で閉じられた・別の書庫を開いた場合は何もしない。
@@ -2328,10 +2328,10 @@ async function renameComic() {
         }
         renderComicMenu();
       }
-      showStatus(`「${entry.name}」を「${newName}」に変更しました`);
+      showStatus(nookText`「${entry.name}」を「${newName}」に変更しました`);
     } catch (error) {
-      showStatus(error.message, true);
-      alert(error.message);
+      showStatus(nookMessage(error.message), true);
+      alert(nookMessage(error.message));
     }
   });
 }
@@ -2362,7 +2362,7 @@ async function deleteComic() {
   if (!entry || entry.operationStatus) return;
   const grouping = state.similarGroups;
   await withComicControlsPaused(async () => {
-    elements.confirmMessage.textContent = `「${entry.name}」を完全に削除します。元に戻せません。`;
+    elements.confirmMessage.textContent = nookText`「${entry.name}」を完全に削除します。元に戻せません。`;
     elements.confirmList.replaceChildren();
     if ((await showDialog(elements.confirmDialog)) !== "ok") return;
     if (entry.operationStatus) return;
@@ -2371,10 +2371,10 @@ async function deleteComic() {
     const targetPath = (next || prev)?.path;
     try {
       const data = await callApi("/api/delete", { paths: [entry.path] });
-      if (!data.results[0].ok) throw new Error(data.results[0].error);
+      if (!data.results[0].ok) throw new Error(nookMessage(data.results[0].error));
       state.checked.delete(entry.path);
-      await refreshAfterFileOperation(grouping, data.results, "削除");
-      showStatus(`「${entry.name}」を削除しました`);
+      await refreshAfterFileOperation(grouping, data.results, "削除済み");
+      showStatus(nookText`「${entry.name}」を削除しました`);
       // 削除中に✖で閉じられた・別の書庫へ移った場合は何もしない。
       if (comicState.entry !== entry) return;
       // 次の項目（種類を問わない）を合ったビュワーで開く。
@@ -2382,8 +2382,8 @@ async function deleteComic() {
       if (target) showContent(target);
       else closeComic();
     } catch (error) {
-      showStatus(error.message, true);
-      alert(error.message);
+      showStatus(nookMessage(error.message), true);
+      alert(nookMessage(error.message));
     }
   });
 }
@@ -2419,7 +2419,7 @@ function openComicPicker() {
     item.className = "comic-picker-item";
     item.dataset.page = String(page);
     const image = document.createElement("img");
-    image.alt = `${page + 1}ページ`;
+    image.alt = nookText`${page + 1}ページ`;
     image.decoding = "async";
     image.dataset.src = comicPageUrl(page, false, true);
     const label = document.createElement("span");
@@ -2614,7 +2614,7 @@ function renderTapEditor() {
     cell.className = "tap-cell";
     cell.dataset.index = String(index);
     const select = document.createElement("select");
-    select.setAttribute("aria-label", `エリア${index + 1}の機能`);
+    select.setAttribute("aria-label", nookText`エリア${index + 1}の機能`);
     for (const action of actions) select.add(new Option(action.label, action.id));
     select.value = area.cells[index];
     select.disabled = index === TAP_AREA_CENTER;

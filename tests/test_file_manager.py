@@ -1,8 +1,10 @@
 """共有フォルダーファイルマネージャーの台帳からの一覧・削除・コピー・リネームと保護を確認する。"""
 
 import io
+import json
 import math
 import os
+import re
 import shutil
 import subprocess
 import sys
@@ -60,6 +62,25 @@ class ExplorerTests(unittest.TestCase):
         self.assertEqual([entry["name"] for entry in data["entries"]], ["share_a", "share_b"])
         self.assertTrue(all(entry["is_root"] for entry in data["entries"]))
 
+    def test_ui_language_uses_japanese_by_default_and_loads_complete_catalogs(self):
+        """Cookieによる切り替えと、全言語で辞書の差し込み位置が一致することを確認する。"""
+        self.assertEqual(explorer.read_ui_language(""), explorer.read_ui_language("nook-language=../en"))
+        self.assertIn(b'NOOK_LOCALE = "ja"', explorer.read_ui_language(""))
+        self.assertEqual(len(explorer.UI_LANGUAGES), 12)
+        baseline = None
+        for language in explorer.UI_LANGUAGES[1:]:
+            with self.subTest(language=language):
+                script = explorer.read_ui_language(f"nook-language={language}").decode("utf-8")
+                self.assertIn(f'NOOK_LOCALE = "{language}"', script)
+                messages = json.loads(script.split("NOOK_MESSAGES = ", 1)[1].rstrip().removesuffix(";"))
+                self.assertIn("表示言語", messages)
+                if baseline is None:
+                    baseline = messages.keys()
+                self.assertEqual(messages.keys(), baseline)
+                for original, translated in messages.items():
+                    self.assertTrue(translated)
+                    self.assertEqual(sorted(re.findall(r"\{\{\d+\}\}", original)),
+                                     sorted(re.findall(r"\{\{\d+\}\}", translated)))
     def test_list_comes_from_ledger(self):
         """一覧は台帳の内容で、台帳にないファイルは出ない。"""
         (self.share_a / "unindexed.txt").write_text("new", encoding="utf-8")

@@ -114,7 +114,7 @@ const SEARCH_KEY_LEVEL = MAX_STAR_LEVEL + 1;
 // 定数: 各表示の初期の並べ替え（★一覧は★を付けた新しい順）。
 const DEFAULT_SORT = { name: { key: "name", direction: "asc" }, stars: { key: "starred", direction: "desc" } };
 // 定数: 名前の比較（数字は数として比べる。9万件超の並べ替えでも速いよう使い回す）。
-const NAME_COLLATOR = new Intl.Collator("ja", { numeric: true });
+const NAME_COLLATOR = new Intl.Collator(nookLanguage, { numeric: true });
 
 
 // 関数: 項目の★の段階を返す（null＝なし、0＝★、1〜10＝数字）。
@@ -212,16 +212,16 @@ const COMPARISON_PROGRESS_INTERVAL = 500;
 
 // 定数: 件数を取得できないAPI通信でも、中央に何を処理しているかを出す。
 const API_PROGRESS_LABELS = {
-  "/api/all": "全ファイル一覧を読み込み中", "/api/list": "フォルダーを読み込み中",
-  "/api/roots": "共有フォルダーを確認中", "/api/locate": "所在を確認中",
-  "/api/info": "ファイルの詳細を読み込み中", "/api/stars": "★を確認中",
-  "/api/comic": "プレビューを読み込み中", "/api/comic/page": "ページを読み込み中",
-  "/api/delete": "ファイルを削除中", "/api/paste": "ファイルをコピー中", "/api/move": "ファイルを移動中",
-  "/api/rename": "名前を変更中", "/api/mkdir": "フォルダーを追加中", "/api/open-windows": "エクスプローラーで開く準備中",
-  "/api/search/name": "ファイル名を検索中", "/api/search/shared-groups": "類似グループを読み込み中",
-  "/api/search/shared-results": "検索結果を読み込み中", "/api/thumb/detail": "ファイル情報を確認中",
-  "/api/video/repairable": "動画を確認中", "/api/video/repair": "動画を修復中",
-  "/api/event-trimmer": "Eventトリマーを更新中",
+  "/api/all": nookText("全ファイル一覧を読み込み中"), "/api/list": nookText("フォルダーを読み込み中"),
+  "/api/roots": nookText("共有フォルダーを確認中"), "/api/locate": nookText("所在を確認中"),
+  "/api/info": nookText("ファイルの詳細を読み込み中"), "/api/stars": nookText("★を確認中"),
+  "/api/comic": nookText("プレビューを読み込み中"), "/api/comic/page": nookText("ページを読み込み中"),
+  "/api/delete": nookText("ファイルを削除中"), "/api/paste": nookText("ファイルをコピー中"), "/api/move": nookText("ファイルを移動中"),
+  "/api/rename": nookText("名前を変更中"), "/api/mkdir": nookText("フォルダーを追加中"), "/api/open-windows": nookText("エクスプローラーで開く準備中"),
+  "/api/search/name": nookText("ファイル名を検索中"), "/api/search/shared-groups": nookText("類似グループを読み込み中"),
+  "/api/search/shared-results": nookText("検索結果を読み込み中"), "/api/thumb/detail": nookText("ファイル情報を確認中"),
+  "/api/video/repairable": nookText("動画を確認中"), "/api/video/repair": nookText("動画を修復中"),
+  "/api/event-trimmer": nookText("Eventトリマーを更新中"),
 };
 
 // 関数: 総数が分かっている工程だけ、実際の件数と割合を添える。
@@ -229,14 +229,14 @@ function progressLabel(label, progress, unit = "") {
   if (!Number.isFinite(progress?.total) || progress.total <= 0 || !Number.isFinite(progress.done)) return label;
   const { done, total } = progress;
   const percent = Math.max(0, Math.min(100, Math.floor(done * 100 / total)));
-  return `${label} ${done.toLocaleString("ja-JP")}/${total.toLocaleString("ja-JP")}${unit}（${percent}%）`;
+  return `${label} ${done.toLocaleString(nookLanguage)}/${total.toLocaleString(nookLanguage)}${unit}（${percent}%）`;
 }
 
 // 関数: 中央のスピナーに表示する読み上げ用テキストとヒントを揃える。
 function renderBusyProgress() {
   const labels = [...new Set(busyRequests.values())];
   const status = activeComparison ? comparisonProgressLabel(activeComparison) : labels.join("・");
-  const message = status || "読み込み中";
+  const message = status || nookText("読み込み中");
   setSpinnerLabel(spinnerTrigger, message);
 }
 
@@ -421,7 +421,7 @@ async function callApi(url, body, { background = false } = {}) {
   let response;
   let data = {};
   const path = url.split("?", 1)[0];
-  const endBusy = background ? null : beginBusy(API_PROGRESS_LABELS[path] ?? "読み込み中");
+  const endBusy = background ? null : beginBusy(API_PROGRESS_LABELS[path] ?? nookText("読み込み中"));
   try {
     response = await fetch(url, options);
     try {
@@ -432,7 +432,7 @@ async function callApi(url, body, { background = false } = {}) {
   } finally {
     endBusy?.();
   }
-  if (!response.ok) throw new Error(data.error || `通信エラー (${response.status})`);
+  if (!response.ok) throw new Error(nookMessage(data.error) || nookText`通信エラー (${response.status})`);
   return data;
 }
 
@@ -501,22 +501,22 @@ async function copyCurrentUrl() {
   const sharingSearch = isSearchMode(mode);
   try {
     if (sharingGroups) {
-      if (state.similarGroups?.hash !== location.hash) throw new Error("共有できる類似グループがありません");
+      if (state.similarGroups?.hash !== location.hash) throw new Error(nookText("共有できる類似グループがありません"));
     } else if (sharingSearch) {
-      if (state.path !== location.hash) throw new Error("検索結果を読み込み中です");
+      if (state.path !== location.hash) throw new Error(nookText("検索結果を読み込み中です"));
       if (sharedSearchId === null && pendingContentResults) {
         const version = viewLoadVersion;
-        showStatus("検索結果の保存を待っています");
+        showStatus(nookText("検索結果の保存を待っています"));
         await pendingContentResults;
         if (version !== viewLoadVersion) return;
       }
       if (!parseHash().sharedSearchId || state.search.shareUnavailable) {
-        throw new Error("共有できる検索結果がありません");
+        throw new Error(nookText("共有できる検索結果がありません"));
       }
     }
     const url = new URL(location.href);
     if (await copyUrl(url.href)) {
-      showStatus("現在のURLをコピーしました");
+      showStatus(nookText("現在のURLをコピーしました"));
     } else if (sharingGroups || sharingSearch) {
       // 非同期の保存後にコピーが許可されない端末でも、押し直してコピーできるようにする。
       const dialog = document.getElementById("shared-url-dialog");
@@ -525,10 +525,10 @@ async function copyCurrentUrl() {
       dialog.showModal();
       field.select();
     } else {
-      showStatus("現在のURLをコピーできませんでした", true);
+      showStatus(nookText("現在のURLをコピーできませんでした"), true);
     }
   } catch (error) {
-    showStatus(error.message, true);
+    showStatus(nookMessage(error.message), true);
   }
 }
 
@@ -666,7 +666,7 @@ function pumpThumbDetails() {
       .then(({ duration, file_count }) => {
         if (!cell.isConnected || cell.parentElement.classList.contains("processed")) return;
         const label = Number.isFinite(duration) && duration > 0 ? formatVideoTime(duration)
-          : Number.isInteger(file_count) && file_count >= 0 ? `${file_count.toLocaleString("ja-JP")}件` : "";
+          : Number.isInteger(file_count) && file_count >= 0 ? nookText`${file_count.toLocaleString(nookLanguage)}件` : "";
         if (label) cell.append(subLine("thumb-detail", label));
       })
       .catch(() => { /* 補足を読めない場合も一覧は操作できる。 */ })
@@ -691,11 +691,11 @@ function reportResults(results, successLabel, pathLabel = lastName) {
   const failed = results.filter((result) => !result.ok);
   const succeeded = results.length - failed.length;
   if (failed.length === 0) {
-    showStatus(`${succeeded}件を${successLabel}しました`);
+    showStatus(nookText`${succeeded}件を${successLabel}しました`);
     return;
   }
-  const details = failed.map((result) => `${pathLabel(result.path)}: ${result.error}`).join(" / ");
-  showStatus(`${succeeded}件成功、${failed.length}件失敗 — ${details}`, true);
+  const details = failed.map((result) => `${pathLabel(result.path)}: ${nookMessage(result.error)}`).join(" / ");
+  showStatus(nookText`${succeeded}件成功、${failed.length}件失敗 — ${details}`, true);
 }
 
 // 関数: 仮想パスの表示名（末尾要素、ルートは共有フォルダー名）を返す。
@@ -783,14 +783,14 @@ function renderBreadcrumb() {
     appendSimilarGroupsCrumb();
     return;
   }
-  const crumbs = [{ label: "ルート", path: "" }];
+  const crumbs = [{ label: nookText("ルート"), path: "" }];
   if (state.mode === "stars") {
-    crumbs.push({ label: `${starLevelText(state.starLevel)}一覧`, hash: state.path });
+    crumbs.push({ label: nookText`${starLevelText(state.starLevel)}一覧`, hash: state.path });
   } else if (state.mode === "tags") {
     const names = activeTagFilters().map((id) => tagCatalog.get(id)?.name || id).join(" ＋ ");
-    crumbs.push({ label: names || "タグ", hash: state.path });
+    crumbs.push({ label: names || nookText("タグ"), hash: state.path });
   } else if (state.mode === "all") {
-    const label = state.allScope ? `${displayLocation(state.allScope)}（全ファイル）` : "ALL（全ファイル）";
+    const label = state.allScope ? nookText`${displayLocation(state.allScope)}（全ファイル）` : nookText("ALL（全ファイル）");
     crumbs.push({ label, hash: state.path });
   } else if (isSearchMode()) {
     renderSearchCrumb();
@@ -817,20 +817,20 @@ function renderBreadcrumb() {
     elements.breadcrumb.append(link);
   });
   // スマホで階層が深いときも、今いる場所が見えるよう右端へ寄せる。
-  elements.breadcrumb.scrollLeft = elements.breadcrumb.scrollWidth;
+  elements.breadcrumb.scrollLeft = elements.breadcrumb.scrollWidth * (nookLanguage === "ar" ? -1 : 1);
 }
 
 // 関数: パンくずにグループ表示の状態と、元の一覧に戻るボタンを足す。
 function appendSimilarGroupsCrumb() {
   const label = document.createElement("span");
   label.className = "similar-groups-label";
-  label.textContent = "類似グループ";
+  label.textContent = nookText("類似グループ");
   if (state.similarGroups) label.title = state.similarGroups.description;
   const close = document.createElement("button");
   close.type = "button";
   close.className = "search-crumb-close";
-  close.setAttribute("aria-label", "通常一覧に戻る");
-  close.title = "通常一覧に戻る";
+  close.setAttribute("aria-label", nookText("通常一覧に戻る"));
+  close.title = nookText("通常一覧に戻る");
   close.append(createIcon("close", "overlay-icon"));
   close.addEventListener("click", closeSimilarGroups);
   elements.breadcrumb.append(label, close);
@@ -842,14 +842,14 @@ let searchCrumbTimer = null;
 // 関数: 検索結果の表示中のパンくずを「検索: 言葉（範囲）」と✖にする。
 // 言葉を1回押すとダブルクリック・ダブルタップか見分けてから検索のモーダルを開き、✖で検索をやめて検索前のフォルダーへ戻る。
 function renderSearchCrumb() {
-  const where = state.search.scope ? displayLocation(state.search.scope) : "全体";
-  const query = state.search.result ? (state.search.q || "見本ファイル") : lastName(state.search.path);
-  const label = state.mode === "search" ? `検索: ${state.search.q}（${where}）` : `似たもの: ${query}（${where}）`;
+  const where = state.search.scope ? displayLocation(state.search.scope) : nookText("全体");
+  const query = state.search.result ? (state.search.q || nookText("見本ファイル")) : lastName(state.search.path);
+  const label = state.mode === "search" ? nookText`検索: ${state.search.q}（${where}）` : nookText`似たもの: ${query}（${where}）`;
   const crumb = document.createElement("button");
   crumb.type = "button";
   crumb.className = "search-crumb";
   crumb.textContent = label;
-  crumb.title = `${label}（押すと検索を開く）`;
+  crumb.title = nookText`${label}（押すと検索を開く）`;
   crumb.addEventListener("click", () => {
     clearTimeout(searchCrumbTimer);
     searchCrumbTimer = setTimeout(() => {
@@ -860,8 +860,8 @@ function renderSearchCrumb() {
   const close = document.createElement("button");
   close.type = "button";
   close.className = "search-crumb-close";
-  close.setAttribute("aria-label", "検索をやめる");
-  close.title = "検索をやめる";
+  close.setAttribute("aria-label", nookText("検索をやめる"));
+  close.title = nookText("検索をやめる");
   close.append(createIcon("close", "overlay-icon"));
   close.addEventListener("click", (event) => {
     event.stopPropagation();
@@ -890,8 +890,8 @@ function startPathEdit() {
   input.className = "path-input";
   input.autocomplete = "off";
   input.spellcheck = false;
-  input.setAttribute("aria-label", "移動するパス");
-  input.placeholder = "共有フォルダー名・/mnt/…・\\\\ホスト\\共有名\\… のパス";
+  input.setAttribute("aria-label", nookText("移動するパス"));
+  input.placeholder = nookText("共有フォルダー名・/mnt/…・\\\\ホスト\\共有名\\… のパス");
   const folder = state.mode === "folder" ? state.path : state.lastFolderPath;
   input.value = folder ? displayPath(folder) : "";
   let submitting = false;
@@ -931,7 +931,7 @@ async function goToInputPath(text) {
   try {
     data = await callApi(`/api/locate?path=${encodeURIComponent(text)}`);
   } catch (error) {
-    showStatus(error.message, true);
+    showStatus(nookMessage(error.message), true);
     return;
   }
   pathEditing = false;
@@ -1042,7 +1042,7 @@ function buildRow(entry) {
     const checkbox = document.createElement("input");
     checkbox.type = "checkbox";
     checkbox.checked = state.checked.has(entry.path);
-    checkbox.setAttribute("aria-label", `${entry.name}を選択`);
+    checkbox.setAttribute("aria-label", nookText`${entry.name}を選択`);
     checkbox.addEventListener("change", () => {
       state.anchor = entry.path; // Shift＋クリックの範囲選択の起点
       toggleChecked(entry.path, checkbox.checked);
@@ -1083,7 +1083,7 @@ function buildRow(entry) {
     if (meta) nameCell.append(subLine("sub-line meta-line", meta));
 
     const modifiedCell = modifiedCellOf(entry.modified);
-    const kindCell = cell("col-kind", entry.kind);
+    const kindCell = cell("col-kind", nookText(entry.kind));
     const sizeCell = cell("col-size", formatSize(entry.size));
     const thumbCell = document.createElement("td");
     thumbCell.className = "col-thumb";
@@ -1108,7 +1108,7 @@ function buildRow(entry) {
     menuButton.type = "button";
     menuButton.className = "menu-button";
     menuButton.append(createIcon("more_vert", "menu-icon"));
-    menuButton.setAttribute("aria-label", `${entry.name}のメニュー`);
+    menuButton.setAttribute("aria-label", nookText`${entry.name}のメニュー`);
     menuButton.addEventListener("click", (event) => {
       event.stopPropagation();
       openRowMenu(entry, menuButton);
@@ -1140,7 +1140,7 @@ function disableProcessedRow(row, status) {
   row.setAttribute("aria-disabled", "true");
   row.querySelectorAll("input, button").forEach((control) => { control.disabled = true; });
   row.querySelector("input").checked = false;
-  row.querySelector(".col-name").append(subLine("sub-line operation-status", status));
+  row.querySelector(".col-name").append(subLine("sub-line operation-status", nookText(status)));
   const thumb = row.querySelector(".thumb");
   if (thumb) {
     thumbQueue.delete(thumb);
@@ -1176,7 +1176,7 @@ function highlightedName(entry) {
 function searchLocation(location) {
   const scope = state.search.scope;
   if (!scope) return displayLocation(location);
-  if (location === scope) return `${lastName(scope)} 直下`;
+  if (location === scope) return nookText`${lastName(scope)} 直下`;
   if (location.startsWith(`${scope}/`)) return location.slice(scope.length + 1).split("/").join(" / ");
   return displayLocation(location);
 }
@@ -1193,11 +1193,11 @@ function formatTime(seconds) {
 // 関数: 内容一致の補足（一致度と、一致した位置）を作る。
 function hitLabel(entry) {
   const hit = entry.hit || {};
-  const parts = [`一致 ${Math.round((entry.score || 0) * 100)}%`];
-  if (hit.member) parts.push(`書庫内: ${hit.member}`);
+  const parts = [nookText`一致 ${Math.round((entry.score || 0) * 100)}%`];
+  if (hit.member) parts.push(nookText`書庫内: ${hit.member}`);
   if (hit.type === "video_frame" && typeof hit.time === "number") parts.push(formatTime(hit.time));
-  if (hit.type === "comic_page" && typeof hit.page === "number") parts.push(`${hit.page + 1}/${hit.page_count}ページ`);
-  if (hit.type === "pdf_page" && typeof hit.page === "number") parts.push(`${hit.page}/${hit.page_count}ページ`);
+  if (hit.type === "comic_page" && typeof hit.page === "number") parts.push(nookText`${hit.page + 1}/${hit.page_count}ページ`);
+  if (hit.type === "pdf_page" && typeof hit.page === "number") parts.push(nookText`${hit.page}/${hit.page_count}ページ`);
   if (hit.type === "text" && hit.text) parts.push(hit.text.replace(/\s+/g, " ").slice(0, 80));
   return parts.join("　");
 }
@@ -1236,11 +1236,11 @@ function updateToolbar() {
   // 旗は長押し（宛先の履歴）を受けるため disabled にせず、薄く見せるだけにする。
   setSoftDisabled(elements.destinationButton, state.mode !== "folder" || !state.path);
   elements.destinationButton.setAttribute("aria-pressed", String(isDestinationHere));
-  elements.destinationButton.title = isDestinationHere ? "宛先を解除" : "宛先にする";
+  elements.destinationButton.title = isDestinationHere ? nookText("宛先を解除") : nookText("宛先にする");
   elements.breadcrumb.classList.toggle("destination-here", isDestinationHere);
   const filterCount = activeTagFilters().length;
   tagUI["filter-button"].setAttribute("aria-pressed", String(filterCount > 0));
-  tagUI["filter-button"].title = filterCount ? `タグで絞り込み中（${filterCount}件）` : "タグで絞り込む";
+  tagUI["filter-button"].title = filterCount ? nookText`タグで絞り込み中（${filterCount}件）` : nookText("タグで絞り込む");
   elements.backButton.disabled = state.returningFromSimilarGroups || (state.historyIndex <= 0 && state.mode !== "similarGroups");
   elements.selectAll.disabled = state.similarGroups !== null && selectableCount === 0;
   elements.selectAll.checked = selectableCount > 0 && checkedEntries.length === selectableCount;
@@ -1303,7 +1303,7 @@ function openEntry(entry) {
   const hit = !entry.is_dir && entry.hit && !entry.hit.member ? entry.hit : {};
   if (entry.is_dir) {
     if (entry.is_root && !entry.available) {
-      showStatus(`${entry.name} は利用できません`, true);
+      showStatus(nookText`${entry.name} は利用できません`, true);
       return;
     }
     location.hash = pathToHash(entry.path);
@@ -1411,13 +1411,13 @@ async function loadSimilarGroupsView(hash, isCurrent) {
   const id = params.get("id");
   let result;
   try {
-    if (!id) throw new Error("類似グループのIDがありません。類似グループを検索し直してください");
+    if (!id) throw new Error(nookText("類似グループのIDがありません。類似グループを検索し直してください"));
     [result] = await Promise.all([
       callApi(`/api/search/shared-groups?${new URLSearchParams({ id })}`),
       loadRootNames(),
     ]);
   } catch (error) {
-    if (isCurrent()) showStatus(`類似グループを開けません: ${error.message}`, true);
+    if (isCurrent()) showStatus(nookText`類似グループを開けません: ${nookMessage(error.message)}`, true);
   }
   if (!isCurrent()) return;
   state.mode = "similarGroups";
@@ -1434,7 +1434,7 @@ async function loadSimilarGroupsView(hash, isCurrent) {
     state.similarGroups = { ...snapshot, id, hash, previousView: history.state?.previousGroupView,
       processed: new Map(processed.map((entry) => [entry.path, entry])) };
     renderSimilarGroups(entries);
-    if (result.star_error) showStatus(`★を読み込めません: ${result.star_error}`, true);
+    if (result.star_error) showStatus(nookText`★を読み込めません: ${result.star_error}`, true);
   } else {
     state.similarGroups = null;
     state.entries = [];
@@ -1475,14 +1475,13 @@ function closeSimilarGroups() {
 }
 
 // 関数: 表示中のグループには成功した項目だけを反映し、通常一覧では読み込み直す。
-async function refreshAfterFileOperation(grouping, succeeded, label) {
+async function refreshAfterFileOperation(grouping, succeeded, status) {
   if (!grouping) {
     if (state.similarGroups?.hash !== location.hash) await loadView();
     return;
   }
   if (!succeeded.length) return;
   const changed = new Set(succeeded.map((result) => result.path));
-  const status = `${label}済み`;
   const isActive = grouping === state.similarGroups && grouping.hash === location.hash;
   const entries = isActive ? state.entries : grouping.groups.flatMap((group, index) => group
     .filter((entry) => changed.has(entry.path))
@@ -1511,7 +1510,7 @@ async function refreshAfterFileOperation(grouping, succeeded, label) {
         operations: processed.map(({ path, operationStatus }) => ({ path, operationStatus })),
       });
     } catch (error) {
-      showStatus(`類似グループの操作結果を保存できません: ${error.message}`, true);
+      showStatus(nookText`類似グループの操作結果を保存できません: ${nookMessage(error.message)}`, true);
     }
   }
   if (!isActive && !isSimilarGroupsHash()) await loadView();
@@ -1535,7 +1534,7 @@ async function loadView({ background = false } = {}) {
     try {
       await refreshTags();
     } catch (error) {
-      if (isCurrent()) showStatus(error.message, true);
+      if (isCurrent()) showStatus(nookMessage(error.message), true);
     }
     if (!isCurrent()) return;
   }
@@ -1552,7 +1551,7 @@ async function loadView({ background = false } = {}) {
     let data;
     if (sharedSearchId !== null) {
       shared = await read(`/api/search/shared-results?${new URLSearchParams({ id: sharedSearchId })}`);
-      if (shared.mode !== mode) throw new Error("検索結果の共有URLが不正です");
+      if (shared.mode !== mode) throw new Error(nookText("検索結果の共有URLが不正です"));
       data = { entries: shared.nameEntries, truncated: shared.nameTruncated, path };
     } else if (mode === "tags") data = { ...(await refreshTags(tagFilters, null, tagScope)), path };
     else if (mode === "stars") data = { ...(await read(`/api/stars?level=${starLevel}`)), path };
@@ -1605,7 +1604,7 @@ async function loadView({ background = false } = {}) {
       if (!existing.has(checkedPath)) state.checked.delete(checkedPath);
     });
     // 件数は出さず、★を読めないときだけ知らせる。
-    if (data.star_error) showStatus(`★を読み込めません: ${data.star_error}`, true);
+    if (data.star_error) showStatus(nookText`★を読み込めません: ${data.star_error}`, true);
   } catch (error) {
     if (!isCurrent()) return;
     state.mode = mode;
@@ -1620,7 +1619,7 @@ async function loadView({ background = false } = {}) {
       // ファイル名検索に失敗しても、内容検索は続ける。
       state.contentStatus = sharedSearchId === null ? "loading" : "error";
     }
-    showStatus(error.message, true);
+    showStatus(nookMessage(error.message), true);
   }
   renderBreadcrumb();
   renderSearchTabs();
@@ -1691,7 +1690,7 @@ async function completeSearch(isCurrent) {
     const { id } = await callApi("/api/search/shared-results", searchSnapshot());
     if (isCurrent()) setSavedSearchUrl(id);
   } catch (error) {
-    if (isCurrent()) showStatus(`検索結果を保存できません: ${error.message}`, true);
+    if (isCurrent()) showStatus(nookText`検索結果を保存できません: ${nookMessage(error.message)}`, true);
   }
 }
 
@@ -1718,7 +1717,7 @@ async function loadContentResults() {
     state.contentStatus = "error";
     state.contentEntries = [];
     refreshSearchEntries();
-    showStatus("このリンクに保存された検索結果がありません。検索の見本を指定し直してください", true);
+    showStatus(nookText("このリンクに保存された検索結果がありません。検索の見本を指定し直してください"), true);
     return false;
   }
   const url =
@@ -1727,15 +1726,15 @@ async function loadContentResults() {
       : `/api/search/similar?${new URLSearchParams({ path, scope })}`;
   renderSearchTabs();
   // 類似検索はタブを出さないので、検索中であることを知らせる（初回はモデルの読み込みで時間がかかる）。
-  if (state.mode === "similar") showStatus("似たものを検索中…");
+  if (state.mode === "similar") showStatus(nookText("似たものを検索中…"));
   let data = null;
   let errorMessage = "";
   try {
     const response = await fetch(url);
     data = await response.json().catch(() => ({}));
-    if (!response.ok) errorMessage = data.error || `通信エラー (${response.status})`;
+    if (!response.ok) errorMessage = nookMessage(data.error) || nookText`通信エラー (${response.status})`;
   } catch (error) {
-    errorMessage = error.message;
+    errorMessage = nookMessage(error.message);
   }
   if (token !== state.searchToken || state.path !== viewPath || location.hash !== viewPath || state.similarGroups !== null) return false;
   if (errorMessage) {
@@ -1747,7 +1746,7 @@ async function loadContentResults() {
   }
   refreshSearchEntries();
   if (!state.nameEntries.length && !state.contentEntries.length && !errorMessage) {
-    showStatus("一致する項目はありません");
+    showStatus(nookText("一致する項目はありません"));
   }
   return true;
 }
@@ -1769,9 +1768,9 @@ function renderSearchTabs() {
   elements.searchTabs.hidden = state.mode !== "search" || state.similarGroups !== null;
   if (elements.searchTabs.hidden) return;
   const contentCount =
-    state.contentStatus === "loading" ? "検索中…" : state.contentStatus === "error" ? "エラー" : String(state.contentEntries.length);
+    state.contentStatus === "loading" ? nookText("検索中…") : state.contentStatus === "error" ? nookText("エラー") : String(state.contentEntries.length);
   const nameCount = `${state.nameEntries.length}${state.nameTruncated ? "+" : ""}`;
-  const labels = { all: "すべて", name: `ファイル名 ${nameCount}`, content: `内容 ${contentCount}` };
+  const labels = { all: nookText("すべて"), name: nookText`ファイル名 ${nameCount}`, content: nookText`内容 ${contentCount}` };
   for (const button of elements.searchTabs.querySelectorAll("button[data-tab]")) {
     button.textContent = labels[button.dataset.tab];
     button.setAttribute("aria-selected", String(button.dataset.tab === state.searchTab));
@@ -1786,7 +1785,7 @@ function setDestination(path) {
     if (path) localStorage.setItem(DESTINATION_KEY, path);
     else localStorage.removeItem(DESTINATION_KEY);
   } catch {
-    showStatus("宛先を保存できませんでした（このページを開いている間だけ有効）", true);
+    showStatus(nookText("宛先を保存できませんでした（このページを開いている間だけ有効）"), true);
   }
   renderTable();
   renderTree(); // サイドバーの宛先の色も合わせる
@@ -1847,14 +1846,14 @@ function dropDestinationUnder(removedPaths) {
   removeDestinationHistory(removedPaths);
   if (removedPaths.some((path) => replacePathPrefix(state.destination, path, "") !== state.destination)) {
     setDestination("");
-    showStatus("宛先のフォルダーが削除されたため、宛先を解除しました");
+    showStatus(nookText("宛先のフォルダーが削除されたため、宛先を解除しました"));
   }
 }
 
 // 定数: コピー・移動の表示名とAPI。
 const TRANSFER_MODES = {
-  copy: { label: "コピー", api: "/api/paste" },
-  move: { label: "移動", api: "/api/move" },
+  copy: { label: nookText("コピー"), api: "/api/paste" },
+  move: { label: nookText("移動"), api: "/api/move" },
 };
 
 // 関数: 項目を宛先へコピー・移動する。確認モーダルで選んでから実行し、成功した項目の結果一覧を返す（中止はnull）。
@@ -1865,11 +1864,11 @@ async function transferEntries(paths, mode, destination = state.destination) {
   if (grouping) paths = paths.filter((path) => !grouping.processed.has(path));
   if (!paths.length) return null;
   if (!destination) {
-    showStatus("先に宛先のフォルダーを指定してください", true);
+    showStatus(nookText("先に宛先のフォルダーを指定してください"), true);
     return null;
   }
-  elements.transferTitle.textContent = `${label}の確認`;
-  elements.transferMessage.textContent = `${paths.length}件を「${displayLocation(destination)}」へ${label}します。`;
+  elements.transferTitle.textContent = nookText`${label}の確認`;
+  elements.transferMessage.textContent = nookText`${paths.length}件を「${displayLocation(destination)}」へ${label}します。`;
   elements.transferList.replaceChildren(
     ...paths.map((path) => {
       const item = document.createElement("li");
@@ -1881,7 +1880,7 @@ async function transferEntries(paths, mode, destination = state.destination) {
   if ((await showDialog(elements.transferDialog)) !== "ok") return null;
   if (grouping) paths = paths.filter((path) => !grouping.processed.has(path));
   if (!paths.length) return null;
-  showStatus(`${label}中…`);
+  showStatus(nookText`${label}中…`);
   try {
     const data = await callApi(api, { sources: paths, destination });
     const succeeded = data.results.filter((result) => result.ok);
@@ -1893,12 +1892,12 @@ async function transferEntries(paths, mode, destination = state.destination) {
     }
     // フォルダーが増減するのでツリーも読み直す。
     if (succeeded.length) invalidateTree();
-    if (mode === "move") await refreshAfterFileOperation(grouping, succeeded, label);
+    if (mode === "move") await refreshAfterFileOperation(grouping, succeeded, "移動済み");
     else await loadView();
     reportResults(data.results, label);
     return succeeded;
   } catch (error) {
-    showStatus(error.message, true);
+    showStatus(nookMessage(error.message), true);
     return null;
   }
 }
@@ -1908,7 +1907,7 @@ async function deleteEntries(paths) {
   const grouping = state.similarGroups;
   if (grouping) paths = paths.filter((path) => !grouping.processed.has(path));
   if (!paths.length) return;
-  elements.confirmMessage.textContent = `${paths.length}件を完全に削除します。元に戻せません。`;
+  elements.confirmMessage.textContent = nookText`${paths.length}件を完全に削除します。元に戻せません。`;
   elements.confirmList.replaceChildren(
     ...paths.map((path) => {
       const item = document.createElement("li");
@@ -1920,17 +1919,17 @@ async function deleteEntries(paths) {
   if (answer !== "ok") return;
   if (grouping) paths = paths.filter((path) => !grouping.processed.has(path));
   if (!paths.length) return;
-  showStatus("削除中…");
+  showStatus(nookText("削除中…"));
   try {
     const data = await callApi("/api/delete", { paths });
     const succeeded = data.results.filter((result) => result.ok);
     // 削除した項目（またはその中）が宛先なら解除する。
     dropDestinationUnder(succeeded.map((result) => result.path));
     invalidateTree();
-    await refreshAfterFileOperation(grouping, succeeded, "削除");
-    reportResults(data.results, "削除");
+    await refreshAfterFileOperation(grouping, succeeded, "削除済み");
+    reportResults(data.results, nookText("削除"));
   } catch (error) {
-    showStatus(error.message, true);
+    showStatus(nookMessage(error.message), true);
   }
 }
 
@@ -1951,7 +1950,7 @@ async function renameEntry(entry) {
     try {
       await renameReferenceEntry(entry.path, data.path);
     } catch (error) {
-      searchError = error.message;
+      searchError = nookMessage(error.message);
     }
     // チェックと宛先のパスを新しい名前へ置き換える。
     state.checked = new Set([...state.checked].map((path) => replacePathPrefix(path, entry.path, data.path)));
@@ -1968,10 +1967,10 @@ async function renameEntry(entry) {
       renderTree();
       await loadView();
     }
-    const message = `「${entry.name}」を「${newName}」に変更しました`;
-    showStatus(searchError ? `${message}。検索結果を保存できません: ${searchError}` : message, Boolean(searchError));
+    const message = nookText`「${entry.name}」を「${newName}」に変更しました`;
+    showStatus(searchError ? nookText`${message}。検索結果を保存できません: ${searchError}` : message, Boolean(searchError));
   } catch (error) {
-    showStatus(error.message, true);
+    showStatus(nookMessage(error.message), true);
   }
 }
 
@@ -2011,8 +2010,8 @@ function openRowMenu(entry, anchor) {
   // フォルダーの追加はフォルダーだけ。Windowsで開くはフォルダー・ファイルとも（ファイルは選んだ状態で所在フォルダーを開く）。
   elements.rowMenu.querySelector('[data-action="mkdir"]').closest("li").hidden = !entry.is_dir;
   const winopen = elements.rowMenu.querySelector('[data-action="winopen"]');
-  winopen.title = entry.is_dir ? "フォルダーを開く（Windowsのエクスプローラー）" : "エクスプローラーで表示（所在フォルダーで選んだ状態）";
-  winopen.querySelector("span").textContent = entry.is_dir ? "Windowsでフォルダーを開く" : "Windowsでファイルを表示";
+  winopen.title = entry.is_dir ? nookText("フォルダーを開く（Windowsのエクスプローラー）") : nookText("エクスプローラーで表示（所在フォルダーで選んだ状態）");
+  winopen.querySelector("span").textContent = entry.is_dir ? nookText("Windowsでフォルダーを開く") : nookText("Windowsでファイルを表示");
   // 詳細はファイル・フォルダーとも（フォルダーは配下の件数・合計サイズも出す）。
   elements.rowMenu.querySelector('[data-action="info"]').closest("li").hidden = false;
   // 修復は、2件以上選んだ中の項目なら選んだもの全部（一括修復）、それ以外は直せるかもしれない動画（mp4・m4v・mov）だけ。
@@ -2043,7 +2042,7 @@ for (const mode of ["copy", "move"]) {
     const entry = state.menuEntry;
     if (!entry) return;
     if (mode === "move" && entry.is_root) {
-      showStatus("共有フォルダー自体は移動できません", true);
+      showStatus(nookText("共有フォルダー自体は移動できません"), true);
       return;
     }
     // ボタンの位置を使うので、履歴を出してから︙メニューを閉じる。
@@ -2072,7 +2071,7 @@ elements.rowMenu.addEventListener("click", (event) => {
   if (button.dataset.action === "winopen") openInWindows(entry.path);
   if (button.dataset.action === "info") showFileInfo(entry);
   if (button.dataset.action === "repair") {
-    if (state.menuRepairPaths) startRepairBatch(state.menuRepairPaths, `選んだ${state.menuRepairPaths.length}件`);
+    if (state.menuRepairPaths) startRepairBatch(state.menuRepairPaths, nookText`選んだ${state.menuRepairPaths.length}件`);
     else repairEntry(entry);
   }
 });
@@ -2082,15 +2081,15 @@ elements.rowMenu.addEventListener("click", (event) => {
 async function addFolder(parentPath) {
   const title = document.getElementById("rename-title");
   const ok = document.getElementById("rename-ok");
-  title.textContent = "フォルダーを追加";
-  ok.textContent = "追加";
-  elements.renameInput.value = "新しいフォルダー";
+  title.textContent = nookText("フォルダーを追加");
+  ok.textContent = nookText("追加");
+  elements.renameInput.value = nookText("新しいフォルダー");
   const dialogPromise = showDialog(elements.renameDialog);
   elements.renameInput.focus();
   elements.renameInput.select();
   const answer = await dialogPromise;
-  title.textContent = "名前の変更";
-  ok.textContent = "変更";
+  title.textContent = nookText("名前の変更");
+  ok.textContent = nookText("変更");
   const name = elements.renameInput.value.trim();
   if (answer !== "ok" || !name) return;
   try {
@@ -2107,9 +2106,9 @@ async function addFolder(parentPath) {
       await loadView();
       applyPendingHighlight();
     }
-    showStatus(`「${displayLocation(parentPath)}」に「${name}」を追加しました`);
+    showStatus(nookText`「${displayLocation(parentPath)}」に「${name}」を追加しました`);
   } catch (error) {
-    showStatus(error.message, true);
+    showStatus(nookMessage(error.message), true);
   }
 }
 
@@ -2117,9 +2116,9 @@ async function addFolder(parentPath) {
 async function openInWindows(path) {
   try {
     const data = await callApi("/api/open-windows", { path });
-    showStatus(`Windowsのエクスプローラーで開きました: ${data.windows_path}`);
+    showStatus(nookText`Windowsのエクスプローラーで開きました: ${data.windows_path}`);
   } catch (error) {
-    showStatus(error.message, true);
+    showStatus(nookMessage(error.message), true);
   }
 }
 
@@ -2135,9 +2134,9 @@ document.addEventListener("contextmenu", (event) => {
   const usable = state.mode === "folder" && !isSearchMode() && Boolean(path);
   openDestMenu(
     [
-      { label: "フォルダーを追加", disabled: !usable, run: () => addFolder(path) },
-      { label: "フォルダーを開く（Windows）", disabled: !usable, run: () => openInWindows(path) },
-      { label: "このフォルダーを削除", disabled: !usable || !path.includes("/"), run: () => deleteCurrentFolder() },
+      { label: nookText("フォルダーを追加"), disabled: !usable, run: () => addFolder(path) },
+      { label: nookText("フォルダーを開く（Windows）"), disabled: !usable, run: () => openInWindows(path) },
+      { label: nookText("このフォルダーを削除"), disabled: !usable || !path.includes("/"), run: () => deleteCurrentFolder() },
     ],
     event.clientX,
     event.clientY,
@@ -2333,9 +2332,9 @@ async function renameReferenceEntry(oldPath, newPath) {
 // 関数: 検索先の名前をボタンに出す。空のパスは共有フォルダーのルート。
 function setSearchFolder(path) {
   searchFolder = path;
-  const label = path ? displayLocation(path) : "ルート（全共有フォルダー）";
+  const label = path ? displayLocation(path) : nookText("ルート（全共有フォルダー）");
   elements.searchScope.textContent = label;
-  elements.searchScope.title = `検索先: ${label}`;
+  elements.searchScope.title = nookText`検索先: ${label}`;
   elements.searchScope.setAttribute("aria-label", elements.searchScope.title);
 }
 
@@ -2371,7 +2370,7 @@ function renderSearchKeyList(entries) {
     tile.dataset.path = entry.path;
     const extension = entry.name.split(".").pop().toLowerCase();
     tile.disabled = !SIMILAR_EXTENSIONS.includes(extension);
-    tile.title = tile.disabled ? `${entry.name}（見本に使えない種類）` : displayLocation(entry.path);
+    tile.title = tile.disabled ? nookText`${entry.name}（見本に使えない種類）` : displayLocation(entry.path);
     const name = document.createElement("span");
     name.textContent = entry.name;
     tile.append(thumbImage(entry, { standalone: true }) || fileTypeIcon(entry, "search-key-file-icon"), name);
@@ -2412,7 +2411,7 @@ function renderSearchFiles() {
     const button = document.createElement("button");
     button.type = "button";
     button.textContent = "✖";
-    button.setAttribute("aria-label", `見本から ${name} を外す`);
+    button.setAttribute("aria-label", nookText`見本から ${name} を外す`);
     button.addEventListener("click", () => { remove(); renderSearchFiles(); });
     item.append(label, button);
     return item;
@@ -2453,7 +2452,7 @@ function openSearchDialog() {
   fetchTags([`legacy-${SEARCH_KEY_LEVEL}`]).then(({ entries }) => {
     if (elements.searchDialog.open && searchKeyVersion === keyVersion) renderSearchKeyList(entries);
   }).catch((error) => {
-    if (elements.searchDialog.open && searchKeyVersion === keyVersion) showStatus(error.message, true);
+    if (elements.searchDialog.open && searchKeyVersion === keyVersion) showStatus(nookMessage(error.message), true);
   });
 }
 
@@ -2524,7 +2523,7 @@ elements.searchForm.addEventListener("submit", async (event) => {
     elements.searchAdvanced.open = true;
     elements.searchThreshold.focus();
     elements.searchProgress.hidden = false;
-    elements.searchProgress.textContent = "しきい値は0以上1以下で入力してください";
+    elements.searchProgress.textContent = nookText("しきい値は0以上1以下で入力してください");
     return;
   }
   const form = new FormData();
@@ -2535,11 +2534,11 @@ elements.searchForm.addEventListener("submit", async (event) => {
   referenceRequest = request;
   elements.searchSubmit.disabled = true;
   elements.searchProgress.hidden = false;
-  elements.searchProgress.textContent = "見本を使って検索中…";
+  elements.searchProgress.textContent = nookText("見本を使って検索中…");
   try {
     const response = await fetch("/api/search/references", { method: "POST", body: form, signal: request.signal });
     const data = await response.json();
-    if (!response.ok) throw new Error(data.error || `通信エラー (${response.status})`);
+    if (!response.ok) throw new Error(nookMessage(data.error) || nookText`通信エラー (${response.status})`);
     if (request.signal.aborted || !elements.searchDialog.open) return;
     const { id } = await callApi("/api/search/shared-results", {
       mode: "similar",
@@ -2559,7 +2558,7 @@ elements.searchForm.addEventListener("submit", async (event) => {
     elements.searchDialog.close();
     navigateSearch(hash);
   } catch (error) {
-    if (!request.signal.aborted) elements.searchProgress.textContent = error.message;
+    if (!request.signal.aborted) elements.searchProgress.textContent = nookMessage(error.message);
   } finally {
     if (referenceRequest === request) {
       referenceRequest = null;
@@ -2577,10 +2576,10 @@ function openSearchScopeMenu(event, button, host, selected, select) {
   }
   const current = state.lastFolderPath;
   const items = [
-    { label: "フォルダーから選ぶ…", content: iconLabel("folder_open", "フォルダーから選ぶ…"),
-      run: () => openFolderPicker("検索先を選ぶ", null, select) },
-    { label: "このフォルダー", pressed: Boolean(current) && selected === current, run: () => select(current) },
-    { label: "ルート（全共有フォルダー）", pressed: selected === "", run: () => select("") },
+    { label: nookText("フォルダーから選ぶ…"), content: iconLabel("folder_open", nookText("フォルダーから選ぶ…")),
+      run: () => openFolderPicker(nookText("検索先を選ぶ"), null, select) },
+    { label: nookText("このフォルダー"), pressed: Boolean(current) && selected === current, run: () => select(current) },
+    { label: nookText("ルート（全共有フォルダー）"), pressed: selected === "", run: () => select("") },
     ...loadSearchFolderHistory().filter((path) => path && path !== current).map((path) => ({
       label: displayLocation(path),
       pressed: path === selected,
@@ -2615,7 +2614,7 @@ elements.copyButton.addEventListener("click", () => {
 attachSecondaryPress(elements.copyButton, (button) => {
   const paths = [...state.checked];
   if (!paths.length) {
-    showStatus("コピーする項目を選んでください", true);
+    showStatus(nookText("コピーする項目を選んでください"), true);
     return;
   }
   openTransferDestinations(button, "copy", () => transferEntries(paths, "copy"));
@@ -2627,11 +2626,11 @@ elements.moveButton.addEventListener("click", () => {
 attachSecondaryPress(elements.moveButton, (button) => {
   const paths = [...state.checked];
   if (!paths.length) {
-    showStatus("移動する項目を選んでください", true);
+    showStatus(nookText("移動する項目を選んでください"), true);
     return;
   }
   if (state.entries.some((entry) => entry.is_root && state.checked.has(entry.path))) {
-    showStatus("共有フォルダー自体は移動できません", true);
+    showStatus(nookText("共有フォルダー自体は移動できません"), true);
     return;
   }
   openTransferDestinations(button, "move", () => transferEntries(paths, "move"));
@@ -2641,7 +2640,7 @@ elements.destinationButton.addEventListener("click", () => {
   if (state.mode !== "folder" || !state.path) return;
   const clear = state.destination === state.path;
   setDestination(clear ? "" : state.path);
-  showStatus(clear ? "宛先を解除しました" : `「${displayLocation(state.path)}」を宛先にしました`);
+  showStatus(clear ? nookText("宛先を解除しました") : nookText`「${displayLocation(state.path)}」を宛先にしました`);
 });
 // 関数: 宛先メニュー（履歴・サイドバーの右クリック共通）に項目を並べて、指定の位置に出す。
 // itemsは { label, pressed, disabled, run } の配列。
@@ -2759,11 +2758,11 @@ async function chooseDestinationFromHistory(path) {
     if (data.path !== path || !data.is_dir) throw new Error("not a folder");
   } catch {
     removeDestinationHistory([path]);
-    showStatus(`見つかりません: ${displayPath(path)}（履歴から外しました）`, true);
+    showStatus(nookText`見つかりません: ${displayPath(path)}（履歴から外しました）`, true);
     return false;
   }
   setDestination(path);
-  showStatus(`「${displayLocation(path)}」を宛先にしました`);
+  showStatus(nookText`「${displayLocation(path)}」を宛先にしました`);
   return true;
 }
 
@@ -2781,7 +2780,7 @@ function openDestinationHistory(anchor = elements.destinationButton, afterChosen
           if ((await chooseDestinationFromHistory(path)) && afterChosen) afterChosen();
         },
       }))
-    : [{ label: "宛先の履歴はありません", disabled: true }];
+    : [{ label: nookText("宛先の履歴はありません"), disabled: true }];
   const rect = anchor.getBoundingClientRect();
   openDestMenu([...leading, ...history], rect.left, rect.bottom + 6);
 }
@@ -2800,11 +2799,11 @@ function checkedLabel(checked, text) {
 
 // 関数: コピー・移動の長押し・右クリックのメニュー。先頭の「フォルダーから選ぶ」でツリーのモーダルを開き、続けて宛先の履歴を出す。
 function openTransferDestinations(anchor, mode, afterChosen) {
-  const title = mode === "move" ? "移動先を選ぶ" : "コピー先を選ぶ";
+  const title = mode === "move" ? nookText("移動先を選ぶ") : nookText("コピー先を選ぶ");
   openDestinationHistory(anchor, afterChosen, [
     {
-      label: "フォルダーから選ぶ…",
-      content: iconLabel("folder_open", "フォルダーから選ぶ…"),
+      label: nookText("フォルダーから選ぶ…"),
+      content: iconLabel("folder_open", nookText("フォルダーから選ぶ…")),
       run: () => openFolderPicker(title, afterChosen),
     },
   ]);
@@ -2819,7 +2818,7 @@ window.addEventListener("scroll", closeDestMenu, { passive: true });
 async function deleteCurrentFolder() {
   const path = state.path;
   if (state.mode !== "folder" || !path || !path.includes("/")) {
-    showStatus("このフォルダーは削除できません", true);
+    showStatus(nookText("このフォルダーは削除できません"), true);
     return;
   }
   await deleteFolder(path, true);
@@ -2829,22 +2828,22 @@ async function deleteCurrentFolder() {
 // onlyCurrentなら、確認中に別のフォルダーへ移っていたときは何もしない（今のフォルダーを消す操作のため）。
 async function deleteFolder(path, onlyCurrent = false) {
   if (!path.includes("/")) {
-    showStatus("共有フォルダー自体は削除できません", true);
+    showStatus(nookText("共有フォルダー自体は削除できません"), true);
     return;
   }
-  elements.confirmMessage.textContent = `フォルダー「${lastName(path)}」を中身ごと完全に削除します。元に戻せません。`;
+  elements.confirmMessage.textContent = nookText`フォルダー「${lastName(path)}」を中身ごと完全に削除します。元に戻せません。`;
   const item = document.createElement("li");
   item.textContent = displayPath(path);
   elements.confirmList.replaceChildren(item);
   const answer = await showDialog(elements.confirmDialog);
   if (answer !== "ok") return;
   if (onlyCurrent && (state.mode !== "folder" || state.path !== path)) return;
-  showStatus("削除中…");
+  showStatus(nookText("削除中…"));
   try {
     const data = await callApi("/api/delete", { paths: [path] });
     const result = data.results[0];
     if (!result?.ok) {
-      reportResults(data.results, "削除");
+      reportResults(data.results, nookText("削除"));
       return;
     }
     dropDestinationUnder([path]);
@@ -2856,9 +2855,9 @@ async function deleteFolder(path, onlyCurrent = false) {
       renderTree();
       await loadView();
     }
-    showStatus(`フォルダー「${lastName(path)}」を削除しました`);
+    showStatus(nookText`フォルダー「${lastName(path)}」を削除しました`);
   } catch (error) {
-    showStatus(error.message, true);
+    showStatus(nookMessage(error.message), true);
   }
 }
 
@@ -2882,16 +2881,16 @@ function loadBookmarks() {
   try {
     text = localStorage.getItem(BOOKMARKS_KEY);
   } catch {
-    throw new Error("このブラウザーではブックマークを保存できません");
+    throw new Error(nookText("このブラウザーではブックマークを保存できません"));
   }
   if (!text) return [];
   let list;
   try {
     list = JSON.parse(text);
   } catch {
-    throw new Error("ブックマークの保存内容が壊れています");
+    throw new Error(nookText("ブックマークの保存内容が壊れています"));
   }
-  if (!Array.isArray(list)) throw new Error("ブックマークの保存内容が壊れています");
+  if (!Array.isArray(list)) throw new Error(nookText("ブックマークの保存内容が壊れています"));
   return list.filter((item) => item && typeof item === "object" && typeof item.id === "string");
 }
 
@@ -2900,15 +2899,15 @@ function saveBookmarks(list) {
   try {
     localStorage.setItem(BOOKMARKS_KEY, JSON.stringify(list));
   } catch {
-    throw new Error("ブックマークを保存できませんでした");
+    throw new Error(nookText("ブックマークを保存できませんでした"));
   }
 }
 
 // 関数: ブックマークの名前を検証する（前後の空白は除く）。
 function bookmarkName(value) {
   const name = typeof value === "string" ? value.trim() : "";
-  if (!name) throw new Error("ブックマークの名前を入力してください");
-  if (name.length > BOOKMARK_NAME_MAX) throw new Error(`ブックマークの名前は${BOOKMARK_NAME_MAX}文字までです`);
+  if (!name) throw new Error(nookText("ブックマークの名前を入力してください"));
+  if (name.length > BOOKMARK_NAME_MAX) throw new Error(nookText`ブックマークの名前は${BOOKMARK_NAME_MAX}文字までです`);
   return name;
 }
 
@@ -2929,7 +2928,7 @@ function updateBookmarks(body) {
     return bookmark;
   }
   const target = bookmarks.find((item) => item.id === body.id);
-  if (!target) throw new Error("ブックマークが見つかりません");
+  if (!target) throw new Error(nookText("ブックマークが見つかりません"));
   if (body.action === "rename") {
     target.name = bookmarkName(body.name);
     saveBookmarks(bookmarks);
@@ -2939,12 +2938,12 @@ function updateBookmarks(body) {
     saveBookmarks(bookmarks.filter((item) => item !== target));
     return {};
   }
-  throw new Error("ブックマークの操作が不正です");
+  throw new Error(nookText("ブックマークの操作が不正です"));
 }
 
 // 関数: ブックマークの場所の表示名（空は共有フォルダーの一覧）。
 function bookmarkPlace(path) {
-  return path ? displayPath(path) : "共有フォルダーの一覧";
+  return path ? displayPath(path) : nookText("共有フォルダーの一覧");
 }
 
 // 関数: ブックマークのダイアログを出す。名前だけ編集でき、フォルダー・選択・強調は表示のみ。
@@ -2955,9 +2954,9 @@ async function showBookmarkDialog({ title, name, path, checked, highlight, okLab
   elements.bookmarkOk.textContent = okLabel;
   elements.bookmarkDelete.hidden = !deletable;
   const rows = [
-    ["フォルダー", bookmarkPlace(path)],
-    ["選択", checked.length ? `${checked.length}件: ${checked.map(lastName).join("、")}` : "なし"],
-    ["強調", highlight ? lastName(highlight) : "なし"],
+    [nookText("フォルダー"), bookmarkPlace(path)],
+    [nookText("選択"), checked.length ? nookText`${checked.length}件: ${checked.map(lastName).join("、")}` : nookText("なし")],
+    [nookText("強調"), highlight ? lastName(highlight) : nookText("なし")],
   ];
   elements.bookmarkInfo.replaceChildren(
     ...rows.flatMap(([label, value]) => {
@@ -2985,47 +2984,47 @@ async function addBookmark() {
   const checked = state.entries.filter((entry) => state.checked.has(entry.path)).map((entry) => entry.path);
   const highlight = state.highlight || "";
   const answer = await showBookmarkDialog({
-    title: "ブックマークを追加",
-    name: path ? lastName(path) : "共有フォルダー",
+    title: nookText("ブックマークを追加"),
+    name: path ? lastName(path) : nookText("共有フォルダー"),
     path,
     checked,
     highlight,
-    okLabel: "追加",
+    okLabel: nookText("追加"),
     deletable: false,
   });
   if (answer.action !== "ok") return;
   try {
     updateBookmarks({ action: "add", name: answer.name, path, checked, highlight });
-    showStatus(`ブックマーク「${answer.name}」を追加しました`);
+    showStatus(nookText`ブックマーク「${answer.name}」を追加しました`);
   } catch (error) {
-    showStatus(error.message, true);
+    showStatus(nookMessage(error.message), true);
   }
 }
 
 // 関数: ブックマークの名前を変える・削除する（右クリック・長押し）。
 async function editBookmark(bookmark) {
   const answer = await showBookmarkDialog({
-    title: "ブックマークの編集",
+    title: nookText("ブックマークの編集"),
     name: bookmark.name,
     path: bookmark.path,
     checked: bookmark.checked || [],
     highlight: bookmark.highlight || "",
-    okLabel: "保存",
+    okLabel: nookText("保存"),
     deletable: true,
   });
   try {
     if (answer.action === "ok" && answer.name !== bookmark.name) {
       updateBookmarks({ action: "rename", id: bookmark.id, name: answer.name });
-      showStatus(`ブックマークの名前を「${answer.name}」にしました`);
+      showStatus(nookText`ブックマークの名前を「${answer.name}」にしました`);
     } else if (answer.action === "delete") {
-      elements.confirmMessage.textContent = `ブックマーク「${bookmark.name}」を削除します（フォルダーやファイルは消えません）。`;
+      elements.confirmMessage.textContent = nookText`ブックマーク「${bookmark.name}」を削除します（フォルダーやファイルは消えません）。`;
       elements.confirmList.replaceChildren();
       if ((await showDialog(elements.confirmDialog)) !== "ok") return;
       updateBookmarks({ action: "delete", id: bookmark.id });
-      showStatus(`ブックマーク「${bookmark.name}」を削除しました`);
+      showStatus(nookText`ブックマーク「${bookmark.name}」を削除しました`);
     }
   } catch (error) {
-    showStatus(error.message, true);
+    showStatus(nookMessage(error.message), true);
   }
 }
 
@@ -3036,7 +3035,7 @@ async function openBookmark(bookmark) {
       const data = await callApi(`/api/locate?path=${encodeURIComponent(displayPath(bookmark.path))}`);
       if (data.path !== bookmark.path || !data.is_dir) throw new Error("not a folder");
     } catch {
-      showStatus(`見つかりません: ${bookmarkPlace(bookmark.path)}`, true);
+      showStatus(nookText`見つかりません: ${bookmarkPlace(bookmark.path)}`, true);
       return;
     }
   }
@@ -3088,10 +3087,10 @@ async function openBookmarkMenu() {
   try {
     bookmarks = loadBookmarks().reverse(); // 新しい順
   } catch (error) {
-    showStatus(`ブックマークを読み込めません: ${error.message}`, true);
+    showStatus(nookText`ブックマークを読み込めません: ${nookMessage(error.message)}`, true);
     return;
   }
-  const add = bookmarkMenuItem("＋ 新規追加", "今のフォルダー・選択・強調をブックマークに追加");
+  const add = bookmarkMenuItem(nookText("＋ 新規追加"), nookText("今のフォルダー・選択・強調をブックマークに追加"));
   add.disabled = state.mode !== "folder";
   add.addEventListener("click", (event) => {
     event.stopPropagation();
@@ -3274,7 +3273,7 @@ function setToolMenuOpen(open) {
 // 関数: 同期の実行中表示を切り替える（実行中は押せない）。
 function setSyncRunning(running, progress = null) {
   elements.syncButton.disabled = running;
-  elements.syncButton.textContent = running ? (progress?.stage === "rag" ? "同期後のRAG登録中…" : "同期中…") : "同期";
+  elements.syncButton.textContent = running ? (progress?.stage === "rag" ? nookText("同期後のRAG登録中…") : nookText("同期中…")) : nookText("同期");
   syncRunning = running;
   syncProgress = progress;
   updateBackgroundSpinner();
@@ -3293,18 +3292,18 @@ let splitProgress = null;
 // 状態: Eventトリマーの実行中だけ、同期と同じ位置に進捗を追加する。
 let eventBackgroundProgress = "";
 // 定数: 修復・分割の処理中に断るときの文言（サーバーと同じ）。
-const BUSY_MESSAGE = "処理中です（修復・分割）。終わってからやり直してください";
+const BUSY_MESSAGE = nookText("処理中です（修復・分割）。終わってからやり直してください");
 
 // 関数: 共有先と同期の工程名を、実測した件数に添える。
 function syncProgressLabel(progress) {
   const stages = {
-    prepare: "台帳を準備中", scan: "フォルダーを探索中", files: "ファイル確認", "new-files": "見つかったファイルを確認",
-    folders: "フォルダーの更新日時を確認", listings: "更新フォルダーの中身を確認",
-    videos: "動画情報を確認", ledger: "台帳を更新中", rag: "変更分のRAG登録",
+    prepare: nookText("台帳を準備中"), scan: nookText("フォルダーを探索中"), files: nookText("ファイル確認"), "new-files": nookText("見つかったファイルを確認"),
+    folders: nookText("フォルダーの更新日時を確認"), listings: nookText("更新フォルダーの中身を確認"),
+    videos: nookText("動画情報を確認"), ledger: nookText("台帳を更新中"), rag: nookText("変更分のRAG登録"),
   };
   const stage = stages[progress?.stage];
   const scope = progress?.folder ? `・${progress.folder}` : "";
-  return progressLabel(stage ? `同期中${scope}・${stage}` : "同期中", progress, "件");
+  return progressLabel(stage ? nookText`同期中${scope}・${stage}` : nookText("同期中"), progress, nookText("件"));
 }
 
 // 関数: スピナーの進捗表示と読み上げを同じ文言に揃える。
@@ -3312,7 +3311,7 @@ function setSpinnerLabel(element, label) {
   const status = document.getElementById(element.getAttribute("aria-controls"));
   if (status.textContent !== label) status.textContent = label;
   if (!label) status.classList.remove("is-visible");
-  element.setAttribute("aria-label", label || "処理の進捗");
+  element.setAttribute("aria-label", label || nookText("処理の進捗"));
 }
 
 // 定数: タップしたときだけ進捗を表示する時間（ミリ秒）。
@@ -3334,9 +3333,9 @@ function updateBackgroundSpinner() {
   const spinnerElement = document.getElementById("sync-spinner");
   const label = [
     syncRunning && syncProgressLabel(syncProgress),
-    ragRunning && progressLabel("RAG登録中", ragProgress, "件"),
-    repairRunning && progressLabel(repairProgress?.scanning ? "修復対象を確認中" : "修復中", repairProgress, "本"),
-    splitRunning && progressLabel(splitProgress?.scanning ? "分割対象を確認中" : "分割中", splitProgress, "本"),
+    ragRunning && progressLabel(nookText("RAG登録中"), ragProgress, nookText("件")),
+    repairRunning && progressLabel(repairProgress?.scanning ? nookText("修復対象を確認中") : nookText("修復中"), repairProgress, nookText("本")),
+    splitRunning && progressLabel(splitProgress?.scanning ? nookText("分割対象を確認中") : nookText("分割中"), splitProgress, nookText("本")),
     eventBackgroundProgress,
   ]
     .filter(Boolean)
@@ -3370,18 +3369,18 @@ elements.syncToastClose.addEventListener("click", () => {
 // 関数: 同期の結果を知らせる（読めないフォルダーがあればエラー色）。
 function showSyncResult(data) {
   if (data.error) {
-    showSyncToast(`同期に失敗しました: ${data.error}`, true);
+    showSyncToast(nookText`同期に失敗しました: ${nookMessage(data.error)}`, true);
     return;
   }
   const result = data.result || {};
   const changes = result.added || result.changed || result.removed
-    ? `追加${result.added}・更新${result.changed}・削除${result.removed}` : "変更なし";
-  const failed = result.walk_errors ? `（読めないフォルダー${result.walk_errors}件）` : "";
+    ? nookText`追加${result.added}・更新${result.changed}・削除${result.removed}` : nookText("変更なし");
+  const failed = result.walk_errors ? nookText`（読めないフォルダー${result.walk_errors}件）` : "";
   const rag = result.rag?.result;
   const ragError = result.rag?.error;
-  const registration = ragError ? `／RAG登録失敗: ${ragError}` : rag
-    ? `／RAG 新規${rag.indexed}・再利用${rag.reused}・解除${rag.removed}・失敗${rag.failed}` : "";
-  showSyncToast(`同期完了: ${changes}${failed}${registration}`, Boolean(result.walk_errors || ragError || rag?.failed));
+  const registration = ragError ? nookText`／RAG登録失敗: ${nookMessage(ragError)}` : rag
+    ? nookText`／RAG 新規${rag.indexed}・再利用${rag.reused}・解除${rag.removed}・失敗${rag.failed}` : "";
+  showSyncToast(nookText`同期完了: ${changes}${failed}${registration}`, Boolean(result.walk_errors || ragError || rag?.failed));
 }
 
 // 関数: 同期の状態を取得する（待ち中の問い合わせは画面を操作中表示にしない）。
@@ -3393,7 +3392,7 @@ async function fetchSyncState(method = "GET") {
   } catch {
     data = {};
   }
-  if (!response.ok) throw new Error(data.error || `通信エラー (${response.status})`);
+  if (!response.ok) throw new Error(nookMessage(data.error) || nookText`通信エラー (${response.status})`);
   return data;
 }
 
@@ -3406,7 +3405,7 @@ function waitSync(ledgerRefreshed = false) {
       data = await fetchSyncState();
     } catch (error) {
       setSyncRunning(false);
-      showSyncToast(`同期に失敗しました: ${error.message}`, true);
+      showSyncToast(nookText`同期に失敗しました: ${nookMessage(error.message)}`, true);
       return;
     }
     if (data.running) {
@@ -3434,21 +3433,21 @@ function setRagRunning(running, progress = null) {
   ragProgress = progress;
   elements.ragIndexButton.disabled = running;
   const count = progress && progress.total ? ` ${progress.done}/${progress.total}` : "";
-  elements.ragIndexButton.textContent = running ? `RAG登録中…${count}` : "RAG登録";
+  elements.ragIndexButton.textContent = running ? nookText`RAG登録中…${count}` : nookText("RAG登録");
   updateBackgroundSpinner();
 }
 
 // 関数: RAG登録の結果を知らせる（失敗があればエラー色）。
 function showRagResult(data) {
   if (data.error) {
-    showSyncToast(`RAG登録に失敗しました: ${data.error}`, true);
+    showSyncToast(nookText`RAG登録に失敗しました: ${nookMessage(data.error)}`, true);
     return;
   }
   const result = data.result || {};
   const first = (result.errors || [])[0];
-  const detail = first ? `（例: ${first.path.split(/[\\/]/).pop()}: ${first.error}）` : "";
+  const detail = first ? nookText`（例: ${first.path.split(/[\\/]/).pop()}: ${nookMessage(first.error)}）` : "";
   showSyncToast(
-    `RAG登録完了: 新規${result.indexed || 0}・再利用${result.reused || 0}・失敗${result.failed || 0}・解除${result.removed || 0}${detail}`,
+    nookText`RAG登録完了: 新規${result.indexed || 0}・再利用${result.reused || 0}・失敗${result.failed || 0}・解除${result.removed || 0}${detail}`,
     Boolean(result.failed),
   );
 }
@@ -3457,7 +3456,7 @@ function showRagResult(data) {
 async function fetchRagState(method = "GET") {
   const response = await fetch("/api/rag/index", { method });
   const data = await response.json().catch(() => ({}));
-  if (!response.ok) throw new Error(data.error || `通信エラー (${response.status})`);
+  if (!response.ok) throw new Error(nookMessage(data.error) || nookText`通信エラー (${response.status})`);
   return data;
 }
 
@@ -3470,7 +3469,7 @@ function waitRag() {
       data = await fetchRagState();
     } catch (error) {
       setRagRunning(false);
-      showSyncToast(`RAG登録に失敗しました: ${error.message}`, true);
+      showSyncToast(nookText`RAG登録に失敗しました: ${nookMessage(error.message)}`, true);
       return;
     }
     if (data.running) {
@@ -3489,7 +3488,7 @@ elements.ragIndexButton.addEventListener("click", async () => {
   setToolMenuOpen(false);
   setRagRunning(true);
   elements.syncToast.hidden = true;
-  showStatus("RAG登録を始めました（台帳にあるファイルが対象。先に同期すると新しいファイルも入ります）");
+  showStatus(nookText("RAG登録を始めました（台帳にあるファイルが対象。先に同期すると新しいファイルも入ります）"));
   try {
     const data = await fetchRagState("POST");
     if (data.running) waitRag();
@@ -3499,7 +3498,7 @@ elements.ragIndexButton.addEventListener("click", async () => {
     }
   } catch (error) {
     setRagRunning(false);
-    showSyncToast(`RAG登録に失敗しました: ${error.message}`, true);
+    showSyncToast(nookText`RAG登録に失敗しました: ${nookMessage(error.message)}`, true);
   }
 });
 
@@ -3546,7 +3545,7 @@ function setEventDraft(setting = null) {
   eventTrimmer.start.value = setting?.start ?? 0;
   eventTrimmer.end.value = setting?.end ?? "";
   eventTrimmer.reset.hidden = !setting?.id;
-  eventTrimmer.save.textContent = setting?.id ? "変更を保存" : "設定を追加";
+  eventTrimmer.save.textContent = setting?.id ? nookText("変更を保存") : nookText("設定を追加");
   setEventScope(setting?.id ? (setting.scope ?? null) : (state.lastFolderPath || null), Boolean(setting?.id));
 }
 
@@ -3559,22 +3558,22 @@ function eventReferenceLabel(setting) {
 function setEventScope(path, selected = false) {
   eventScope = path;
   eventScopeSelected = selected;
-  eventTrimmer["scope-label"].textContent = eventScopeLabel(path, "未選択");
+  eventTrimmer["scope-label"].textContent = eventScopeLabel(path, nookText("未選択"));
 }
 
 // 関数: 名前の取得前や表示できない対象の代わりに、内部番号を出さない。
 function eventScopeLabel(path, unselected) {
   if (typeof path !== "string") return unselected;
-  if (!path) return "ルート（全共有フォルダー）";
-  if (!state.rootNames.length) return "フォルダー名を確認中";
+  if (!path) return nookText("ルート（全共有フォルダー）");
+  if (!state.rootNames.length) return nookText("フォルダー名を確認中");
   const root = Number(path.split("/", 1)[0]);
-  return state.rootNames[root] ? displayLocation(path) : "対象フォルダー不明";
+  return state.rootNames[root] ? displayLocation(path) : nookText("対象フォルダー不明");
 }
 
 // 関数: 選択またはドロップした見本を保存前の入力に入れる。
 function chooseEventFile(files) {
   if (files.length !== 1) {
-    eventTrimmerError = "見本ファイルを1件選んでください";
+    eventTrimmerError = nookText("見本ファイルを1件選んでください");
   } else {
     eventFile = files[0];
     eventTrimmer.reference.value = eventFile.name;
@@ -3587,15 +3586,15 @@ function chooseEventFile(files) {
 function eventTrimmerProgress(job) {
   if (!job) return "";
   if (!job.running) {
-    if (job.action === "embed") return job.error || "見本のエンベディングが完了しました";
-    const counts = `一致 ${job.matched}件、編集 ${job.edited}件、編集失敗 ${job.failed}件`;
-    return `${job.error || (job.stage === "stopped" ? "停止しました" : "完了")}　${counts}`;
+    if (job.action === "embed") return nookMessage(job.error) || nookText("見本のエンベディングが完了しました");
+    const counts = nookText`一致 ${job.matched}件、編集 ${job.edited}件、編集失敗 ${job.failed}件`;
+    return `${nookMessage(job.error) || (job.stage === "stopped" ? nookText("停止しました") : nookText("完了"))}　${counts}`;
   }
   const label = {
-    searching: "検索中", editing: "動画編集中", embedding: "エンベディング中", indexing: "インデックス更新中",
-    reference_check: "見本ファイルを確認中", reference_embedding: "見本のエンベディング中",
-  }[job.stage] ?? "処理中";
-  const stage = job.stopRequested ? `停止要求済み・${label}` : label;
+    searching: nookText("検索中"), editing: nookText("動画編集中"), embedding: nookText("エンベディング中"), indexing: nookText("インデックス更新中"),
+    reference_check: nookText("見本ファイルを確認中"), reference_embedding: nookText("見本のエンベディング中"),
+  }[job.stage] ?? nookText("処理中");
+  const stage = job.stopRequested ? nookText`停止要求済み・${label}` : label;
   if (!job.total) return stage;
   const fraction = job.stage === "editing" ? job.fraction : 0;
   const percent = Math.min(100, Math.floor((job.done + fraction) / job.total * 100));
@@ -3607,9 +3606,9 @@ function renderEventTrimmer() {
   const { settings, job } = eventTrimmerData;
   const running = Boolean(job?.running);
   eventTrimmer.spinner.hidden = !running && !eventTrimmerUploading;
-  const label = eventTrimmerUploading ? "見本ファイルを保存中…" : eventTrimmerProgress(job);
+  const label = eventTrimmerUploading ? nookText("見本ファイルを保存中…") : eventTrimmerProgress(job);
   setSpinnerLabel(eventTrimmer.spinner, eventTrimmer.spinner.hidden ? "" : label);
-  eventBackgroundProgress = running ? `Eventトリマー・${eventTrimmerProgress(job)}` : "";
+  eventBackgroundProgress = running ? nookText`Eventトリマー・${eventTrimmerProgress(job)}` : "";
   updateBackgroundSpinner();
   eventTrimmer.status.textContent = eventTrimmerError ||
     label;
@@ -3617,16 +3616,16 @@ function renderEventTrimmer() {
   eventTrimmer.retry.disabled = eventTrimmerBusy;
   eventTrimmer.stop.hidden = !running;
   eventTrimmer.stop.disabled = eventTrimmerBusy || Boolean(job?.stopRequested);
-  eventTrimmer.stop.textContent = job?.stopRequested ? "停止中…" : "停止";
+  eventTrimmer.stop.textContent = job?.stopRequested ? nookText("停止中…") : nookText("停止");
   eventTrimmer.save.disabled = eventTrimmerBusy;
   const errors = job?.errors ?? [];
   eventTrimmer.errors.hidden = !errors.length;
   eventTrimmer.errors.replaceChildren(...errors.map((message) => {
     const item = document.createElement("li");
-    item.textContent = message;
+    item.textContent = nookMessage(message);
     return item;
   }));
-  eventTrimmer["scope-label"].textContent = eventScopeLabel(eventScope, "未選択");
+  eventTrimmer["scope-label"].textContent = eventScopeLabel(eventScope, nookText("未選択"));
   const signature = JSON.stringify([settings, state.rootNames, running, job?.settingId, Boolean(job?.pending.length), eventTrimmerBusy]);
   if (signature === eventTrimmerSignature) return;
   eventTrimmerSignature = signature;
@@ -3635,20 +3634,20 @@ function renderEventTrimmer() {
     const row = document.createElement("tr");
     for (const value of [
       eventReferenceLabel(setting),
-      eventScopeLabel(setting.scope, "対象未指定"),
+      eventScopeLabel(setting.scope, nookText("対象未指定")),
       setting.threshold,
-      `${setting.start}～${setting.end}秒`,
+      nookText`${setting.start}～${setting.end}秒`,
     ]) {
       const cell = document.createElement("td");
       cell.textContent = String(value);
       row.append(cell);
     }
     const actions = document.createElement("td");
-    for (const [label, action] of [["実行", "run"], ["編集", "edit"], ["削除", "delete"]]) {
+    for (const [label, action] of [[nookText("実行"), "run"], [nookText("編集"), "edit"], [nookText("削除"), "delete"]]) {
       const button = document.createElement("button");
       button.type = "button";
       const active = running && job.settingId === setting.id;
-      button.textContent = active && job.action === action ? `${label}中…` : label;
+      button.textContent = active && job.action === action ? nookText`${label}中…` : label;
       button.disabled = eventTrimmerBusy || active ||
         (action === "run" && (running || job?.pending.length || typeof setting.scope !== "string"));
       button.addEventListener("click", () => {
@@ -3670,7 +3669,7 @@ async function pollEventTrimmer() {
   try {
     const response = await fetch("/api/event-trimmer");
     const data = await response.json();
-    if (!response.ok) throw new Error(data.error || "Eventトリマーの状態を取得できません");
+    if (!response.ok) throw new Error(nookMessage(data.error) || nookText("Eventトリマーの状態を取得できません"));
     if (version !== eventTrimmerVersion || eventTrimmerBusy) return;
     const finished = eventTrimmerData.job?.running && !data.job?.running && data.job?.edited;
     eventTrimmerData = data;
@@ -3681,7 +3680,7 @@ async function pollEventTrimmer() {
     }
   } catch (error) {
     if (version === eventTrimmerVersion && eventTrimmer.dialog.open) {
-      eventTrimmer.status.textContent = error.message;
+      eventTrimmer.status.textContent = nookMessage(error.message);
     }
   } finally {
     if (version === eventTrimmerVersion) {
@@ -3711,14 +3710,14 @@ async function changeEventTrimmer(body, file = null) {
         body: file,
       });
       const data = await response.json();
-      if (!response.ok) throw new Error(data.error || "見本ファイルを保存できません");
+      if (!response.ok) throw new Error(nookMessage(data.error) || nookText("見本ファイルを保存できません"));
       eventTrimmerData = data;
     } else {
       eventTrimmerData = await callApi("/api/event-trimmer", body);
     }
     if (body.action === "save" || (body.action === "delete" && eventDraft?.id === body.id)) setEventDraft();
   } catch (error) {
-    eventTrimmerError = error.message;
+    eventTrimmerError = nookMessage(error.message);
   } finally {
     eventTrimmerBusy = false;
     eventTrimmerUploading = false;
@@ -3779,7 +3778,7 @@ eventTrimmer.form.addEventListener("submit", (event) => {
   const { valueAsNumber: start } = eventTrimmer.start;
   const { valueAsNumber: end } = eventTrimmer.end;
   if (!(end > start)) {
-    eventTrimmerError = "終了時刻は開始時刻より後にしてください";
+    eventTrimmerError = nookText("終了時刻は開始時刻より後にしてください");
     renderEventTrimmer();
     return;
   }
@@ -3831,9 +3830,9 @@ function renderRepairBatch(data) {
   repairProgress = data;
   updateBackgroundSpinner();
   if (!repairOverallToast) repairOverallToast = createProgressToast();
-  const counts = `修復${data.repaired}・スキップ${data.skipped}・失敗${data.failed}`;
-  if (data.scanning) setProgressToast(repairOverallToast, "修復する動画を調べています…", 0);
-  else setProgressToast(repairOverallToast, `修復中 ${data.done}/${data.total}（${counts}）`, data.total ? data.done / data.total : 0);
+  const counts = nookText`修復${data.repaired}・スキップ${data.skipped}・失敗${data.failed}`;
+  if (data.scanning) setProgressToast(repairOverallToast, nookText("修復する動画を調べています…"), 0);
+  else setProgressToast(repairOverallToast, nookText`修復中 ${data.done}/${data.total}（${counts}）`, data.total ? data.done / data.total : 0);
   // 修復中のファイルだけトーストを出し、終わったもの（一覧から消えたもの）から閉じる。
   const active = new Map((data.active || []).map((item) => [item.path, item]));
   for (const [path, toast] of repairFileToasts) {
@@ -3847,7 +3846,7 @@ function renderRepairBatch(data) {
       toast = createProgressToast();
       repairFileToasts.set(path, toast);
     }
-    setProgressToast(toast, `修復中 ${item.name}`, item.progress || 0);
+    setProgressToast(toast, nookText`修復中 ${item.name}`, item.progress || 0);
   }
 }
 
@@ -3863,21 +3862,21 @@ function clearRepairToasts() {
 function setRepairRunning(running) {
   repairRunning = running;
   if (!running) repairProgress = null;
-  elements.repairBatchButton.textContent = running ? "修復中…" : "修復";
+  elements.repairBatchButton.textContent = running ? nookText("修復中…") : nookText("修復");
   updateBackgroundSpinner();
   if (!running) clearRepairToasts();
 }
 
 // 関数: 一括修復の結果を出す（失敗があればエラー色で✖まで残し、なければ数秒で消える表示）。
 function showRepairResult(data) {
-  const message = `修復完了: 修復${data.repaired}・スキップ${data.skipped}・失敗${data.failed}`;
+  const message = nookText`修復完了: 修復${data.repaired}・スキップ${data.skipped}・失敗${data.failed}`;
   if (data.error) {
-    showSyncToast(`修復が途中で止まりました: ${data.error}（${message}）`, true);
+    showSyncToast(nookText`修復が途中で止まりました: ${nookMessage(data.error)}（${message}）`, true);
     return;
   }
   const first = (data.errors || [])[0];
   if (data.failed) {
-    const detail = first ? `（例: ${first.path.split("/").pop()}: ${first.error}）` : "";
+    const detail = first ? nookText`（例: ${first.path.split("/").pop()}: ${nookMessage(first.error)}）` : "";
     showSyncToast(`${message}${detail}`, true);
   } else {
     showStatus(message);
@@ -3892,7 +3891,7 @@ async function fetchRepairBatch(method = "GET", body = null) {
     body: body ? JSON.stringify(body) : undefined,
   });
   const data = await response.json().catch(() => ({}));
-  if (!response.ok) throw new Error(data.error || `通信エラー (${response.status})`);
+  if (!response.ok) throw new Error(nookMessage(data.error) || nookText`通信エラー (${response.status})`);
   return data;
 }
 
@@ -3912,7 +3911,7 @@ function waitRepairBatch() {
         return;
       }
       setRepairRunning(false);
-      showSyncToast(`修復の進み具合を取得できません: ${error.message}`, true);
+      showSyncToast(nookText`修復の進み具合を取得できません: ${nookMessage(error.message)}`, true);
       return;
     }
     if (data.running) {
@@ -3938,10 +3937,10 @@ elements.repairBatchButton.addEventListener("click", () => {
   setToolMenuOpen(false);
   const paths = repairBatchTargets();
   if (!paths.length && !repairRunning) {
-    showStatus("修復する項目を選ぶか、フォルダーを開いてください", true);
+    showStatus(nookText("修復する項目を選ぶか、フォルダーを開いてください"), true);
     return;
   }
-  startRepairBatch(paths, state.checked.size ? `選んだ${paths.length}件` : `「${displayPath(state.path)}」`);
+  startRepairBatch(paths, state.checked.size ? nookText`選んだ${paths.length}件` : `「${displayPath(state.path)}」`);
 });
 
 // 関数: 一括修復を確認してから裏で始め、進み具合をトーストで出す（上部⋮・複数選択の︙メニューの「修復」）。
@@ -3952,10 +3951,10 @@ async function startRepairBatch(paths, scope) {
     return;
   }
   elements.repairMessage.textContent =
-    `${scope}の配下の動画のうち、直せるものをまとめて修復します（問題のない動画・動画以外はスキップします）。` +
-    "中身がMPEG-TSのものはmp4へ詰め替え、ブラウザに非対応の映像はH.264へ変換します。" +
-    "フレーム間隔が繰り返し乱れる対象動画は、音声を保って映像を等間隔に並べ直します。" +
-    "再エンコードで画質が変わる場合があり、検証後に元のファイルを置き換えます。";
+    nookText`${scope}の配下の動画のうち、直せるものをまとめて修復します（問題のない動画・動画以外はスキップします）。` +
+    nookText("中身がMPEG-TSのものはmp4へ詰め替え、ブラウザに非対応の映像はH.264へ変換します。") +
+    nookText("フレーム間隔が繰り返し乱れる対象動画は、音声を保って映像を等間隔に並べ直します。") +
+    nookText("再エンコードで画質が変わる場合があり、検証後に元のファイルを置き換えます。");
   if ((await showDialog(elements.repairDialog)) !== "ok") return;
   try {
     const data = await fetchRepairBatch("POST", { paths });
@@ -3963,7 +3962,7 @@ async function startRepairBatch(paths, scope) {
     renderRepairBatch(data);
     waitRepairBatch();
   } catch (error) {
-    showStatus(`修復を始められません: ${error.message}`, true);
+    showStatus(nookText`修復を始められません: ${nookMessage(error.message)}`, true);
   }
 }
 
@@ -3993,9 +3992,9 @@ function renderSplitBatch(data) {
   splitProgress = data;
   updateBackgroundSpinner();
   if (!splitOverallToast) splitOverallToast = createProgressToast();
-  const counts = `分割${data.split}・スキップ${data.skipped}・失敗${data.failed}`;
-  if (data.scanning) setProgressToast(splitOverallToast, "分割する動画を調べています…", 0);
-  else setProgressToast(splitOverallToast, `分割中 ${data.done}/${data.total}（${counts}）`, data.total ? data.done / data.total : 0);
+  const counts = nookText`分割${data.split}・スキップ${data.skipped}・失敗${data.failed}`;
+  if (data.scanning) setProgressToast(splitOverallToast, nookText("分割する動画を調べています…"), 0);
+  else setProgressToast(splitOverallToast, nookText`分割中 ${data.done}/${data.total}（${counts}）`, data.total ? data.done / data.total : 0);
   // 処理中のファイルだけトーストを出し、終わったもの（一覧から消えたもの）から閉じる。
   const active = new Map((data.active || []).map((item) => [item.path, item]));
   for (const [path, toast] of splitFileToasts) {
@@ -4009,7 +4008,7 @@ function renderSplitBatch(data) {
       toast = createProgressToast();
       splitFileToasts.set(path, toast);
     }
-    setProgressToast(toast, `場面を検出中 ${item.name}`, item.progress || 0);
+    setProgressToast(toast, nookText`場面を検出中 ${item.name}`, item.progress || 0);
   }
 }
 
@@ -4025,21 +4024,21 @@ function clearSplitToasts() {
 function setSplitRunning(running) {
   splitRunning = running;
   if (!running) splitProgress = null;
-  elements.splitBatchButton.textContent = running ? "分割中…" : "10分以上の動画を分割";
+  elements.splitBatchButton.textContent = running ? nookText("分割中…") : nookText("10分以上の動画を分割");
   updateBackgroundSpinner();
   if (!running) clearSplitToasts();
 }
 
 // 関数: 一括分割の結果を出す（失敗があればエラー色で✖まで残し、なければ数秒で消える表示）。
 function showSplitResult(data) {
-  const message = `分割完了: 分割${data.split}・スキップ${data.skipped}・失敗${data.failed}`;
+  const message = nookText`分割完了: 分割${data.split}・スキップ${data.skipped}・失敗${data.failed}`;
   if (data.error) {
-    showSyncToast(`分割が途中で止まりました: ${data.error}（${message}）`, true);
+    showSyncToast(nookText`分割が途中で止まりました: ${nookMessage(data.error)}（${message}）`, true);
     return;
   }
   const first = (data.errors || [])[0];
   if (data.failed) {
-    const detail = first ? `（例: ${first.path.split("/").pop()}: ${first.error}）` : "";
+    const detail = first ? nookText`（例: ${first.path.split("/").pop()}: ${nookMessage(first.error)}）` : "";
     showSyncToast(`${message}${detail}`, true);
   } else {
     showStatus(message);
@@ -4054,7 +4053,7 @@ async function fetchSplitBatch(method = "GET", body = null) {
     body: body ? JSON.stringify(body) : undefined,
   });
   const data = await response.json().catch(() => ({}));
-  if (!response.ok) throw new Error(data.error || `通信エラー (${response.status})`);
+  if (!response.ok) throw new Error(nookMessage(data.error) || nookText`通信エラー (${response.status})`);
   return data;
 }
 
@@ -4074,7 +4073,7 @@ function waitSplitBatch() {
         return;
       }
       setSplitRunning(false);
-      showSyncToast(`分割の進み具合を取得できません: ${error.message}`, true);
+      showSyncToast(nookText`分割の進み具合を取得できません: ${nookMessage(error.message)}`, true);
       return;
     }
     if (data.running) {
@@ -4116,7 +4115,7 @@ function applyTheme(theme) {
     if (theme === "system") localStorage.removeItem(THEME_KEY);
     else localStorage.setItem(THEME_KEY, theme);
   } catch {
-    showStatus("テーマを保存できませんでした（このページを開いている間だけ有効）", true);
+    showStatus(nookText("テーマを保存できませんでした（このページを開いている間だけ有効）"), true);
   }
 }
 
@@ -4140,7 +4139,7 @@ function applyThumbNames(enabled, save = true) {
     if (enabled) localStorage.setItem(THUMB_NAMES_KEY, "1");
     else localStorage.removeItem(THUMB_NAMES_KEY);
   } catch {
-    showStatus("設定を保存できませんでした（このページを開いている間だけ有効）", true);
+    showStatus(nookText("設定を保存できませんでした（このページを開いている間だけ有効）"), true);
   }
 }
 
@@ -4174,14 +4173,14 @@ function saveSimilarityThreshold(input) {
   const threshold = input.valueAsNumber;
   if (!validSimilarityThreshold(threshold)) {
     input.value = String(loadSimilarityThreshold());
-    showStatus("しきい値は0以上1以下で入力してください", true);
+    showStatus(nookText("しきい値は0以上1以下で入力してください"), true);
     return;
   }
   try {
     localStorage.setItem(SIMILARITY_THRESHOLD_KEY, String(threshold));
   } catch {
     input.value = String(loadSimilarityThreshold());
-    showStatus("しきい値を保存できませんでした", true);
+    showStatus(nookText("しきい値を保存できませんでした"), true);
   }
 }
 
@@ -4214,11 +4213,11 @@ elements.splitBatchButton.addEventListener("click", async () => {
   const paths = [...state.checked];
   const all = paths.length === 0;
   const scope = all
-    ? "選択がないため、すべての共有フォルダーのすべてのファイルが対象です。"
-    : `選んだ${paths.length}件（フォルダーはサブフォルダーも含む配下すべて）が対象です。`;
+    ? nookText("選択がないため、すべての共有フォルダーのすべてのファイルが対象です。")
+    : nookText`選んだ${paths.length}件（フォルダーはサブフォルダーも含む配下すべて）が対象です。`;
   elements.splitMessage.textContent =
-    `${scope}10分以上の動画を場面の切れ目で分割し、動画名のフォルダーへ「元の名前_001」などの名前で書き出します。` +
-    "分割できた動画は元の動画を削除します（元に戻せません）。切れ目がない動画・同じ名前のフォルダーがある動画・10分未満の動画・動画以外はスキップします。";
+    nookText`${scope}10分以上の動画を場面の切れ目で分割し、動画名のフォルダーへ「元の名前_001」などの名前で書き出します。` +
+    nookText("分割できた動画は元の動画を削除します（元に戻せません）。切れ目がない動画・同じ名前のフォルダーがある動画・10分未満の動画・動画以外はスキップします。");
   if ((await showDialog(elements.splitDialog)) !== "ok") return;
   try {
     const data = await fetchSplitBatch("POST", { paths, all });
@@ -4226,7 +4225,7 @@ elements.splitBatchButton.addEventListener("click", async () => {
     renderSplitBatch(data);
     waitSplitBatch();
   } catch (error) {
-    showStatus(`分割を始められません: ${error.message}`, true);
+    showStatus(nookText`分割を始められません: ${nookMessage(error.message)}`, true);
   }
 });
 
@@ -4235,8 +4234,8 @@ function comparisonScope() {
   const paths = [...state.checked];
   const path = state.mode === "folder" ? state.path : state.lastFolderPath;
   const description = paths.length
-    ? `選択した${paths.length}件（フォルダーは配下も含む）`
-    : path ? `「${displayLocation(path)}」とその配下` : "すべての共有フォルダーとその配下";
+    ? nookText`選択した${paths.length}件（フォルダーは配下も含む）`
+    : path ? nookText`「${displayLocation(path)}」とその配下` : nookText("すべての共有フォルダーとその配下");
   return { path, paths, description };
 }
 
@@ -4244,15 +4243,15 @@ function comparisonScope() {
 function comparisonProgressLabel(comparison) {
   const progress = comparison.progress;
   const labels = {
-    collect: "対象を集計中", sizes: "サイズ確認中", vectors: "ベクトル読込中",
-    compare: "比較中", delete: "削除中", finish: "結果整理中",
+    collect: nookText("対象を集計中"), sizes: nookText("サイズ確認中"), vectors: nookText("ベクトル読込中"),
+    compare: nookText("比較中"), delete: nookText("削除中"), finish: nookText("結果整理中"),
   };
-  return progressLabel(labels[progress?.stage] ?? `${comparison.action}中`, progress, "件");
+  return progressLabel(labels[progress?.stage] ?? nookText`${comparison.action}中`, progress, nookText("件"));
 }
 
 // 関数: 中央に進捗を表示し、中止ボタンに操作名を表示する。
 function renderComparisonProgress(comparison) {
-  cancelComparisonButton.textContent = comparison.stopRequested ? "中止中…" : `${comparison.action}を中止`;
+  cancelComparisonButton.textContent = comparison.stopRequested ? nookText("中止中…") : nookText`${comparison.action}を中止`;
   renderBusyProgress();
 }
 
@@ -4276,21 +4275,21 @@ async function pollComparisonProgress(comparison) {
 }
 
 // 関数: 処理IDを取得し、検索または削除の完了まで進捗付きの中止ボタンを表示する。
-async function runComparison(url, scope, action = "検索") {
-  if (activeComparison) throw new Error("検索または削除を実行中です");
-  const comparison = { id: "", action, stopRequested: false, progress: null, progressTimer: null };
+async function runComparison(url, scope, action = "search") {
+  if (activeComparison) throw new Error(nookText("検索または削除を実行中です"));
+  const comparison = { id: "", action: action === "search" ? nookText("検索") : nookText("削除"), stopRequested: false, progress: null, progressTimer: null };
   activeComparison = comparison;
   try {
     const { id } = await callApi("/api/comparisons/start-with-progress", {});
-    if (!id) throw new Error("処理IDを取得できません");
+    if (!id) throw new Error(nookText("処理IDを取得できません"));
     comparison.id = id;
     renderComparisonProgress(comparison);
     cancelComparisonButton.hidden = false;
     if (!spinner.hidden) cancelComparisonButton.focus({ preventScroll: true });
     pollComparisonProgress(comparison);
     const result = await callApi(url, { ...scope, comparison_id: id });
-    if (action === "検索" && (result.cancelled || comparison.stopRequested)) {
-      showStatus(result.cancelled ? "検索を中止しました" : "検索結果を表示せず終了しました");
+    if (action === "search" && (result.cancelled || comparison.stopRequested)) {
+      showStatus(result.cancelled ? nookText("検索を中止しました") : nookText("検索結果を表示せず終了しました"));
       return null;
     }
     return result;
@@ -4300,7 +4299,7 @@ async function runComparison(url, scope, action = "検索") {
     renderBusyProgress();
     cancelComparisonButton.hidden = true;
     cancelComparisonButton.disabled = false;
-    cancelComparisonButton.textContent = "検索を中止";
+    cancelComparisonButton.textContent = nookText("検索を中止");
   }
 }
 
@@ -4318,7 +4317,7 @@ cancelComparisonButton.addEventListener("click", async () => {
     comparison.stopRequested = false;
     cancelComparisonButton.disabled = false;
     renderComparisonProgress(comparison);
-    showStatus(`${comparison.action}の中止を要求できません: ${error.message}`, true);
+    showStatus(nookText`${comparison.action}の中止を要求できません: ${nookMessage(error.message)}`, true);
   }
 });
 
@@ -4327,19 +4326,19 @@ elements.duplicatesButton.addEventListener("click", async () => {
   setToolMenuOpen(false);
   const { path, paths, description } = comparisonScope();
   const showShareName = paths.length > 0 || !path;
-  elements.duplicatesMessage.textContent = `${description}から同一ファイルを検索します。同期済みのファイルが対象で、件数やサイズによって時間がかかります。`;
+  elements.duplicatesMessage.textContent = nookText`${description}から同一ファイルを検索します。同期済みのファイルが対象で、件数やサイズによって時間がかかります。`;
   elements.duplicatesList.hidden = true;
   elements.duplicatesList.replaceChildren();
-  elements.duplicatesOk.textContent = "検索する";
+  elements.duplicatesOk.textContent = nookText("検索する");
   elements.duplicatesOk.classList.remove("danger");
   elements.duplicatesButton.disabled = true;
   try {
     if ((await showDialog(elements.duplicatesDialog)) !== "ok") return;
-    showStatus("同一ファイルを検索中…");
+    showStatus(nookText("同一ファイルを検索中…"));
     const preview = await runComparison("/api/duplicates/scope-preview", { path, paths });
     if (!preview) return;
     if (!preview.groups.length) {
-      showStatus("同一ファイルはありません");
+      showStatus(nookText("同一ファイルはありません"));
       return;
     }
 
@@ -4347,40 +4346,40 @@ elements.duplicatesButton.addEventListener("click", async () => {
     const list = document.createDocumentFragment();
     for (const [keeper, ...candidates] of preview.groups) {
       const group = document.createElement("li");
-      group.textContent = `残す: ${showShareName ? displayLocation(keeper) : keeper}`;
+      group.textContent = nookText`残す: ${showShareName ? displayLocation(keeper) : keeper}`;
       const targets = document.createElement("ul");
       for (const candidate of candidates) {
         const item = document.createElement("li");
-        item.textContent = `削除: ${showShareName ? displayLocation(candidate) : candidate}`;
+        item.textContent = nookText`削除: ${showShareName ? displayLocation(candidate) : candidate}`;
         targets.append(item);
         count += 1;
       }
       group.append(targets);
       list.append(group);
     }
-    elements.duplicatesMessage.textContent = `以下の候補${count}件を完全に削除します。元に戻せません。`;
+    elements.duplicatesMessage.textContent = nookText`以下の候補${count}件を完全に削除します。元に戻せません。`;
     elements.duplicatesList.replaceChildren(list);
     elements.duplicatesList.hidden = false;
-    elements.duplicatesOk.textContent = "完全に削除";
+    elements.duplicatesOk.textContent = nookText("完全に削除");
     elements.duplicatesOk.classList.add("danger");
     showStatus("");
     if ((await showDialog(elements.duplicatesDialog)) !== "ok") return;
     const grouping = state.similarGroups;
-    showStatus("同一ファイルを削除中…");
-    const data = await runComparison("/api/duplicates/delete", { token: preview.token }, "削除");
+    showStatus(nookText("同一ファイルを削除中…"));
+    const data = await runComparison("/api/duplicates/delete", { token: preview.token }, "delete");
     const deleted = data.results.filter((result) => result.ok);
     dropDestinationUnder(deleted.map((result) => result.path));
     invalidateTree();
-    await refreshAfterFileOperation(grouping, deleted, "削除");
+    await refreshAfterFileOperation(grouping, deleted, "削除済み");
     if (data.cancelled) {
       const failed = data.results.length - deleted.length;
-      const error = failed ? `、失敗${failed}件` : "";
-      showStatus(`削除を中止しました。削除済み${deleted.length}件${error}`, Boolean(failed));
+      const error = failed ? nookText`、失敗${failed}件` : "";
+      showStatus(nookText`削除を中止しました。削除済み${deleted.length}件${error}`, Boolean(failed));
     } else {
-      reportResults(data.results, "削除", displayLocation);
+      reportResults(data.results, nookText("削除"), displayLocation);
     }
   } catch (error) {
-    showStatus(error.message, true);
+    showStatus(nookMessage(error.message), true);
   } finally {
     elements.duplicatesButton.disabled = false;
   }
@@ -4405,16 +4404,16 @@ elements.similarGroupsButton.addEventListener("click", async () => {
     rows: state.renderLimit,
     y: window.scrollY,
   };
-  elements.similarGroupsMessage.textContent = `${description}の登録済み画像・動画を、種類ごとに全組み合わせで比較します。しきい値は${threshold}です。件数によって時間がかかります。`;
+  elements.similarGroupsMessage.textContent = nookText`${description}の登録済み画像・動画を、種類ごとに全組み合わせで比較します。しきい値は${threshold}です。件数によって時間がかかります。`;
   elements.similarGroupsButton.disabled = true;
   try {
     if ((await showDialog(elements.similarGroupsDialog)) !== "ok") return;
     if (!isCurrent()) return;
-    showStatus("類似ファイルを比較中…");
+    showStatus(nookText("類似ファイルを比較中…"));
     const data = await runComparison("/api/search/scope-groups", { path, paths, threshold });
     if (!data) return;
     if (!isCurrent()) return;
-    if (data.threshold !== threshold) throw new Error("検索に適用されたしきい値を確認できません");
+    if (data.threshold !== threshold) throw new Error(nookText("検索に適用されたしきい値を確認できません"));
     const originHash = grouping?.originHash ?? (hash === SIMILAR_GROUPS_HASH ? pathToHash(path) : hash);
     const { id } = await callApi("/api/search/shared-groups", {
       groups: data.groups,
@@ -4433,11 +4432,11 @@ elements.similarGroupsButton.addEventListener("click", async () => {
       history.replaceState({ ...history.state, previousGroupView: previousView,
         similarGroupsFrom: grouping ? undefined : originHash }, "");
     }
-    if (data.star_error) showStatus(`★を読み込めません: ${data.star_error}`, true);
+    if (data.star_error) showStatus(nookText`★を読み込めません: ${data.star_error}`, true);
     const count = data.groups.length;
-    showStatus(count ? `${count}グループを表示しました` : "類似グループはありません");
+    showStatus(count ? nookText`${count}グループを表示しました` : nookText("類似グループはありません"));
   } catch (error) {
-    showStatus(error.message, true);
+    showStatus(nookMessage(error.message), true);
   } finally {
     elements.similarGroupsButton.disabled = false;
   }
@@ -4472,7 +4471,7 @@ document.getElementById("shared-url-copy").addEventListener("click", async () =>
   const field = document.getElementById("shared-url-input");
   if (await copyUrl(field.value)) {
     document.getElementById("shared-url-dialog").close();
-    showStatus("現在のURLをコピーしました");
+    showStatus(nookText("現在のURLをコピーしました"));
   } else {
     field.focus();
     field.select();
@@ -4497,7 +4496,7 @@ elements.syncButton.addEventListener("click", async () => {
     }
   } catch (error) {
     setSyncRunning(false);
-    showSyncToast(`同期に失敗しました: ${error.message}`, true);
+    showSyncToast(nookText`同期に失敗しました: ${nookMessage(error.message)}`, true);
   }
 });
 
@@ -4517,11 +4516,11 @@ fetchSyncState()
 
 // 定数: 表示タイプの循環順・名前・アイコン（SVGの中身）・グリッド用サムネイルの種類。
 const VIEW_MODES = [
-  { id: "list", label: "リスト", icon: "view_list", variant: "" },
-  { id: "grid2", label: "2x2グリッド", icon: "grid_view", variant: "grid2" },
+  { id: "list", label: nookText("リスト"), icon: "view_list", variant: "" },
+  { id: "grid2", label: nookText("2x2グリッド"), icon: "grid_view", variant: "grid2" },
   {
     id: "grid3",
-    label: "3x3グリッド",
+    label: nookText("3x3グリッド"),
     icon: "apps",
     variant: "grid3",
   },
@@ -4562,7 +4561,7 @@ function applyThumbDisplay() {
   document.body.style.setProperty("--list-thumb-scale", String(scale));
   const label = variant ? LIST_THUMB_TILE_LABELS.get(variant) : `x${scale}`;
   elements.listThumbScaleButton.textContent = label;
-  elements.listThumbScaleButton.setAttribute("aria-label", `サムネイル表示 ${label}`);
+  elements.listThumbScaleButton.setAttribute("aria-label", nookText`サムネイル表示 ${label}`);
 }
 
 // 関数: リストの倍率または分割表示を変更し、ブラウザーに保存する。
@@ -4592,7 +4591,7 @@ function applyViewMode() {
   document.body.classList.toggle("view-grid", Boolean(mode.variant));
   const next = nextViewMode(mode);
   elements.viewButton.replaceChildren(createIcon(mode.icon));
-  elements.viewButton.title = `表示: ${mode.label}（押すと${next.label}）`;
+  elements.viewButton.title = nookText`表示: ${mode.label}（押すと${next.label}）`;
   elements.viewButton.setAttribute("aria-label", elements.viewButton.title);
 }
 
@@ -4702,7 +4701,7 @@ async function loadTreeChildren(path) {
   try {
     const response = await fetch(`/api/list?path=${encodeURIComponent(path)}`);
     const data = await response.json().catch(() => ({}));
-    if (!response.ok) throw new Error(data.error || `通信エラー (${response.status})`);
+    if (!response.ok) throw new Error(nookMessage(data.error) || nookText`通信エラー (${response.status})`);
     tree.children.set(path, folderChildren(data.entries || []));
   } catch {
     tree.children.set(path, []); // 読めないフォルダーは空として扱う（次に読み直すまで）
@@ -4785,7 +4784,7 @@ function buildTreeNode(node, depth, view = sidebarTreeView) {
   toggle.classList.toggle("expanded", expanded);
   // 読み込んで子が無いと分かったフォルダーは＞を出さない。
   toggle.classList.toggle("empty", Array.isArray(children) && children.length === 0);
-  toggle.setAttribute("aria-label", expanded ? `${node.name}を折り畳む` : `${node.name}を展開`);
+  toggle.setAttribute("aria-label", expanded ? nookText`${node.name}を折り畳む` : nookText`${node.name}を展開`);
   toggle.addEventListener("click", (event) => {
     event.stopPropagation();
     view.toggle(node.path);
@@ -4849,7 +4848,7 @@ function openFolderPicker(title, afterChosen, chooseFolder = null) {
         return;
       }
       setDestination(path);
-      showStatus(`「${displayLocation(path)}」を宛先にしました`);
+      showStatus(nookText`「${displayLocation(path)}」を宛先にしました`);
       afterChosen?.();
     },
   };
@@ -4901,7 +4900,7 @@ function setSidebarOpen(open) {
   sidebar.root.hidden = !open;
   document.body.classList.toggle("sidebar-open", open);
   sidebar.button.setAttribute("aria-pressed", String(open));
-  sidebar.button.title = open ? "サイドバーを閉じる" : "サイドバーを開く";
+  sidebar.button.title = open ? nookText("サイドバーを閉じる") : nookText("サイドバーを開く");
   writeSetting(SIDEBAR_OPEN_KEY, open ? "1" : "0");
   if (!open) return;
   // 一覧の読み込み前（起動直後）は今のフォルダーの子を反映せず、ツリーだけ描く。
@@ -5004,7 +5003,7 @@ function dropTargetAt(x, y) {
 // 関数: ドラッグを始める（札を出す）。
 function startDrag(paths, x, y) {
   drag = { paths, x, y, target: null, timer: null };
-  sidebar.ghost.textContent = paths.length === 1 ? lastName(paths[0]) : `${paths.length}件`;
+  sidebar.ghost.textContent = paths.length === 1 ? lastName(paths[0]) : nookText`${paths.length}件`;
   sidebar.ghost.hidden = false;
   document.body.classList.add("dragging");
   moveDrag(x, y);
@@ -5325,25 +5324,25 @@ sidebar.tree.addEventListener(
 function openTreeMenu(path, x, y) {
   const isDestination = state.destination === path;
   const item = !path.includes("/")
-    ? { label: "共有フォルダー自体は宛先にできません", disabled: true }
+    ? { label: nookText("共有フォルダー自体は宛先にできません"), disabled: true }
     : {
-        label: isDestination ? "宛先を解除" : "宛先にする",
+        label: isDestination ? nookText("宛先を解除") : nookText("宛先にする"),
         run: () => {
           setDestination(isDestination ? "" : path);
-          showStatus(isDestination ? "宛先を解除しました" : `「${displayLocation(path)}」を宛先にしました`);
+          showStatus(isDestination ? nookText("宛先を解除しました") : nookText`「${displayLocation(path)}」を宛先にしました`);
         },
       };
   openDestMenu(
     [
       item,
-      { label: "フォルダーを追加", run: () => addFolder(path) },
+      { label: nookText("フォルダーを追加"), run: () => addFolder(path) },
       // 共有フォルダー自体はリネーム・削除できない。
       {
-        label: "名前を変更",
+        label: nookText("名前を変更"),
         disabled: !path.includes("/"),
         run: () => renameEntry({ name: lastName(path), path, is_dir: true }),
       },
-      { label: "フォルダーを削除", disabled: !path.includes("/"), run: () => deleteFolder(path) },
+      { label: nookText("フォルダーを削除"), disabled: !path.includes("/"), run: () => deleteFolder(path) },
     ],
     x,
     y,

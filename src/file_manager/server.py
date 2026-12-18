@@ -32,6 +32,7 @@ from datetime import datetime, timezone
 from email import policy
 from email.parser import BytesParser
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+from http.cookies import SimpleCookie, CookieError
 from fractions import Fraction
 from pathlib import Path
 from urllib.parse import parse_qs, quote, unquote, urlsplit
@@ -87,9 +88,27 @@ STATIC_FILES = {
     "/explorer.js": ("file-manager.js", "text/javascript; charset=utf-8"),
     "/icons.js": ("icons.js", "text/javascript; charset=utf-8"),
     "/tags.js": ("tags.js", "text/javascript; charset=utf-8"),
+    "/i18n.js": ("i18n.js", "text/javascript; charset=utf-8"),
     "/manifest.webmanifest": ("manifest.webmanifest", "application/manifest+json; charset=utf-8"),
     "/vendor/anvaka-panzoom.min.js": ("vendor/anvaka-panzoom.min.js", "text/javascript; charset=utf-8"),
 }
+
+# 定数: 言語設定のCookie名と、翻訳ファイルを配信できる言語。
+UI_LANGUAGE_COOKIE = "nook-language"
+UI_LANGUAGES = ("ja", "en", "zh-Hans", "zh-Hant", "ko", "es", "pt-BR", "fr", "de", "ru", "hi", "ar")
+
+
+def read_ui_language(cookie_header: str) -> bytes:
+    """端末に保存した表示言語の辞書を返す。初期値と不正な設定は日本語にする。"""
+    cookie = SimpleCookie()
+    try:
+        cookie.load(cookie_header)
+    except CookieError:
+        cookie.clear()
+    choice = cookie.get(UI_LANGUAGE_COOKIE)
+    language = choice.value if choice is not None and choice.value in UI_LANGUAGES else "ja"
+    messages = (UI_DIRECTORY / "locales" / f"{language}.json").read_text(encoding="utf-8") if language != "ja" else "{}"
+    return f'globalThis.NOOK_LOCALE = "{language}";\nglobalThis.NOOK_MESSAGES = {messages};\n'.encode("utf-8")
 
 
 def read_ui_asset(file_name: str) -> bytes:
@@ -4536,9 +4555,13 @@ class ExplorerRequestHandler(BaseHTTPRequestHandler):
         if url.path == "/api/comparisons/status":
             self._send_json(200, {"progress": _comparison_progress(_query_value(query, "id"))})
             return
-        if url.path in STATIC_FILES:
-            file_name, content_type = STATIC_FILES[url.path]
-            body = read_ui_asset(file_name)
+        if url.path == "/locale.js" or url.path in STATIC_FILES:
+            if url.path == "/locale.js":
+                content_type = "text/javascript; charset=utf-8"
+                body = read_ui_language(self.headers.get("Cookie", ""))
+            else:
+                file_name, content_type = STATIC_FILES[url.path]
+                body = read_ui_asset(file_name)
             self.send_response(200)
             self.send_header("Content-Type", content_type)
             self.send_header("Content-Length", str(len(body)))

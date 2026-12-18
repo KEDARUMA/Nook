@@ -33,7 +33,7 @@ async function fetchTags(selected = [], body = null, scope = "") {
     method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(body),
   } : {});
   const data = await response.json();
-  if (!response.ok) throw new Error(data.error || "タグを読み込めません");
+  if (!response.ok) throw new Error(nookMessage(data.error) || nookText("タグを読み込めません"));
   return data;
 }
 
@@ -111,7 +111,7 @@ function fitThumbnailTags(rack, chips) {
   if (more.offsetTop < limit - chips[0].offsetHeight) {
     more.classList.add("file-tag-more-on-third-row");
   }
-  more.title = `ほか${chips.length - visible}件`;
+  more.title = nookText`ほか${chips.length - visible}件`;
 }
 
 // 関数: グリッド用の重ね表示、またはリスト用の独立列を作る。
@@ -147,9 +147,9 @@ function activeTagScope() {
 // 関数: 検索と同じ形式で、対象フォルダーをボタンに表示する。
 function setTagScope(path) {
   tagScope = path;
-  const label = path ? displayLocation(path) : "ルート（全共有フォルダー）";
+  const label = path ? displayLocation(path) : nookText("ルート（全共有フォルダー）");
   tagUI["menu-scope"].textContent = label;
-  tagUI["menu-scope"].title = `対象フォルダー: ${label}`;
+  tagUI["menu-scope"].title = nookText`対象フォルダー: ${label}`;
   tagUI["menu-scope"].setAttribute("aria-label", tagUI["menu-scope"].title);
 }
 
@@ -196,8 +196,8 @@ function renderTagMenu() {
     if (tagEntry) {
       const style = document.createElement("button");
       style.type = "button";
-      style.textContent = "編集";
-      style.setAttribute("aria-label", `${tag.name}を編集`);
+      style.textContent = nookText("編集");
+      style.setAttribute("aria-label", nookText`${tag.name}を編集`);
       style.disabled = tagMenuBusy;
       style.addEventListener("click", () => openTagEditor(tag));
       row.append(style);
@@ -228,13 +228,13 @@ async function openTagMenu(entry = null) {
   tagPaths = tagEditPaths(entry);
   tagSelection = new Set(activeTagFilters());
   setTagScope(tagSelection.size ? activeTagScope() : state.lastFolderPath || "");
-  tagUI["menu-title"].textContent = tagPaths.length > 1 ? `タグを編集（${tagPaths.length}件）` : entry ? "タグを編集" : "タグで絞り込む";
+  tagUI["menu-title"].textContent = tagPaths.length > 1 ? nookText`タグを編集（${tagPaths.length}件）` : entry ? nookText("タグを編集") : nookText("タグで絞り込む");
   tagUI["menu-title"].title = tagPaths.length === 1 ? entry.name : "";
   tagUI.search.value = "";
   tagUI["menu-folder"].hidden = Boolean(entry);
   tagUI["menu-create"].hidden = !entry;
   tagMenuBusy = true;
-  setTagNotice(tagUI["menu-status"], "タグを読み込み中…");
+  setTagNotice(tagUI["menu-status"], nookText("タグを読み込み中…"));
   renderTagMenu();
   showTagDialog(tagUI.menu);
   try {
@@ -345,7 +345,7 @@ tagUI.menu.addEventListener("close", () => {
 function openTagEditor(tag = null) {
   tagEditing = tag;
   tagAutomaticColor = !tag;
-  tagUI["editor-title"].textContent = tag ? "タグの外観" : "新規タグ";
+  tagUI["editor-title"].textContent = tag ? nookText("タグの外観") : nookText("新規タグ");
   tagUI["editor-name"].value = tag?.name ?? tagUI.search.value.trim();
   tagUI["editor-name"].readOnly = Boolean(tag);
   tagUI["editor-color"].value = tag?.color ?? automaticTagColor(tagUI["editor-name"].value);
