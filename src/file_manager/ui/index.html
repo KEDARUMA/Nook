@@ -49,10 +49,8 @@
             <svg class="overlay-icon" data-icon="search" aria-hidden="true"></svg>
           </button>
           <!-- ★アイコン（★一覧の切り替え） -->
-          <button id="star-list-button" class="overlay-button icon-tool star-toggle" type="button" aria-label="★一覧" title="★一覧" aria-pressed="false">
-            <svg class="overlay-icon" data-icon="star" data-icon-filled="star_fill" aria-hidden="true"></svg>
-            <span id="star-list-badge" class="star-badge" aria-hidden="true" hidden></span>
-            <span id="star-list-all" aria-hidden="true" hidden>ALL</span>
+          <button id="tag-filter-button" class="overlay-button icon-tool tag-toggle" type="button" aria-label="タグで絞り込む" title="タグで絞り込む" aria-haspopup="dialog" aria-pressed="false">
+            <svg class="overlay-icon" data-icon="tag" aria-hidden="true"></svg>
           </button>
           <!-- しおりアイコン（ブックマークのメニュー） -->
           <button id="bookmark-button" class="overlay-button icon-tool" type="button" aria-label="ブックマーク" title="ブックマーク" aria-haspopup="menu" aria-expanded="false">
@@ -65,8 +63,12 @@
         </div>
         <!-- 右端: 表示タイプ・⋮メニュー -->
         <div class="toolbar-end">
-          <!-- 同期中だけ出す小さなスピナー（操作は止めない） -->
-          <span id="sync-spinner" class="sync-spinner" role="status" aria-label="同期中" title="同期中" hidden></span>
+          <!-- バックグラウンド処理の進捗。 -->
+          <div class="toolbar-spinner" hidden>
+            <button id="sync-spinner" class="sync-spinner" type="button" aria-label="処理の進捗"
+                    aria-controls="sync-spinner-status" data-spinner-progress></button>
+            <span id="sync-spinner-status" class="spinner-hint" role="status"></span>
+          </div>
           <!-- 表示タイプ（リスト→2x2→3x3を循環。アイコンはJSが今のタイプに合わせて描く） -->
           <button id="view-button" class="overlay-button icon-tool" type="button" aria-label="表示タイプ" title="表示タイプ"></button>
           <!-- ⋮アイコン（プルダウンメニューの開閉） -->
@@ -75,12 +77,14 @@
           </button>
           <!-- ⋮のプルダウンメニュー -->
           <div id="tool-menu" class="tool-menu" role="menu" hidden>
+            <button id="copy-url-button" class="tool-menu-item" type="button" role="menuitem">現在のURLをコピー</button>
             <button id="sync-button" class="tool-menu-item" type="button" role="menuitem">同期</button>
             <button id="rag-index-button" class="tool-menu-item" type="button" role="menuitem">RAG登録</button>
             <!-- 選んだ項目（なければ今のフォルダー配下）の直せる動画をまとめて修復する -->
             <button id="repair-batch-button" class="tool-menu-item" type="button" role="menuitem">修復</button>
             <!-- 選んだ項目（なければすべての共有フォルダー）の10分以上の動画を場面ごとに分割する -->
             <button id="split-batch-button" class="tool-menu-item" type="button" role="menuitem">10分以上の動画を分割</button>
+            <button id="event-trimmer-button" class="tool-menu-item" type="button" role="menuitem">Eventトリマー</button>
             <button id="duplicates-button" class="tool-menu-item" type="button" role="menuitem">同一ファイルの削除</button>
             <button id="similar-groups-button" class="tool-menu-item" type="button" role="menuitem">類似ファイルをグループ表示</button>
             <button id="settings-button" class="tool-menu-item" type="button" role="menuitem">設定</button>
@@ -109,11 +113,11 @@
       <table class="file-table">
         <thead>
           <tr>
-            <th class="col-star sortable" data-sort="starred" aria-label="★">★</th>
             <th class="col-check">
               <input id="select-all" type="checkbox" aria-label="すべて選択" />
             </th>
             <th class="col-name sortable" data-sort="name">名前</th>
+            <th class="col-tags" scope="col">タグ</th>
             <th class="col-modified sortable" data-sort="mtime">更新日時</th>
             <th class="col-kind sortable" data-sort="kind">種類</th>
             <th class="col-size sortable" data-sort="size">サイズ</th>
@@ -129,14 +133,57 @@
       <div id="load-more" class="load-more"></div>
     </main>
 
-    <!-- ★メニュー（★・1〜10・ALLの一覧を選ぶ。ボタンはJSで作る） -->
-    <div id="star-level-menu" class="star-level-menu" role="menu" hidden></div>
+    <dialog id="tag-menu" class="dialog tag-menu" aria-labelledby="tag-menu-title">
+      <h2 id="tag-menu-title">タグ</h2>
+      <div class="tag-menu-tools">
+        <input id="tag-search" type="search" placeholder="タグを検索" aria-label="タグを検索">
+        <select id="tag-sort" aria-label="タグの並べ替え">
+          <option value="asc">ABC順</option>
+          <option value="desc">ABC逆順</option>
+          <option value="recent">利用履歴順</option>
+        </select>
+      </div>
+      <div id="tag-menu-folder" class="tag-menu-folder">
+        <button id="tag-menu-scope" class="search-scope" type="button" aria-haspopup="menu">対象フォルダー</button>
+      </div>
+      <ul id="tag-menu-list" class="tag-menu-list" aria-label="タグ一覧"></ul>
+      <p id="tag-menu-status" role="status" hidden></p>
+      <form method="dialog" class="dialog-actions">
+        <button id="tag-menu-create" type="button" hidden>新規タグ</button>
+        <button type="submit">閉じる</button>
+      </form>
+    </dialog>
+    <dialog id="tag-editor" class="dialog tag-menu" aria-labelledby="tag-editor-title">
+      <form id="tag-editor-form">
+        <h2 id="tag-editor-title">新規タグ</h2>
+        <label>タグ名 <input id="tag-editor-name" required maxlength="80"></label>
+        <div class="tag-menu-tools">
+          <label>色 <input id="tag-editor-color" type="color"></label>
+          <button id="tag-editor-auto" type="button">自動色</button>
+          <label>背景
+            <select id="tag-editor-pattern">
+              <option value="solid">単色</option>
+              <option value="rainbow">虹</option>
+              <option value="zebra">ゼブラ</option>
+            </select>
+          </label>
+        </div>
+        <div id="tag-editor-preview" class="tag-editor-preview"></div>
+        <p id="tag-editor-status" role="status" hidden></p>
+        <div class="dialog-actions">
+          <button id="tag-editor-close" type="button">キャンセル</button>
+          <button id="tag-editor-save" type="submit">保存</button>
+        </div>
+      </form>
+    </dialog>
     <!-- ブックマークのメニュー（先頭は新規追加、以降は新しい順。10件分の高さでスクロール） -->
     <div id="bookmark-menu" class="dest-menu bookmark-menu" role="menu" hidden></div>
     <!-- 宛先メニュー（旗の長押しの履歴・サイドバーの右クリック） -->
     <div id="dest-menu" class="dest-menu" role="menu" hidden></div>
 
     <ul id="row-menu" class="row-menu" role="menu" hidden>
+      <li><button class="tool-menu-item" type="button" role="menuitem" data-action="tags"><svg class="overlay-icon" data-icon="tag" aria-hidden="true"></svg><span>タグを編集</span></button></li>
+      <li><button class="tool-menu-item" type="button" role="menuitem" data-action="event-reference"><span>Eventトリマーの見本にする</span></button></li>
       <li>
         <button class="tool-menu-item" type="button" role="menuitem" data-action="copy" title="宛先へコピー（長押し・右クリックで履歴から）">
           <svg class="overlay-icon" data-icon="content_copy" aria-hidden="true"></svg>
@@ -254,6 +301,61 @@
       </form>
     </dialog>
 
+    <dialog id="event-trimmer-dialog" class="dialog event-trimmer-dialog" aria-labelledby="event-trimmer-title">
+      <h2 id="event-trimmer-title">Eventトリマー</h2>
+      <p>見本ファイルに一致した動画から、削除開始時刻と削除終了時刻の間を一括で削除します。削除範囲の指定は動画の先頭を0秒として指定し、編集後は元のファイルを上書きします。</p>
+      <p>再エンコードせず、指定範囲内のキーフレームでカットします。先頭から削除する場合は、範囲内に切れる位置がなければ終了時刻の次のキーフレームまで削除します。切れる位置がなければスキップします。</p>
+      <form id="event-trimmer-form" class="event-trimmer-form">
+        <div class="event-trimmer-reference">
+          <label>見本ファイル<input id="event-trimmer-reference" required placeholder="共有フォルダー内のファイルパス"></label>
+          <input id="event-trimmer-file" type="file" hidden>
+          <button id="event-trimmer-pick" type="button">ファイルを選択</button>
+          <div class="event-trimmer-folder">
+            <button id="event-trimmer-scope" class="search-scope" type="button" aria-haspopup="menu"
+                    aria-describedby="event-trimmer-scope-label">対象フォルダー</button>
+            <span id="event-trimmer-scope-label">未選択</span>
+          </div>
+        </div>
+        <label class="event-trimmer-threshold">検索しきい値<input id="event-trimmer-threshold" type="number" min="0" max="1" step="any" value="0.99" required></label>
+        <div class="event-trimmer-range" role="group" aria-label="削除範囲">
+          <label>削除開始（秒）<input id="event-trimmer-start" type="number" min="0" step="any" value="0" required></label>
+          <label>削除終了（秒）<input id="event-trimmer-end" type="number" min="0" step="any" required></label>
+        </div>
+        <div class="dialog-actions">
+          <button id="event-trimmer-reset" type="button" hidden>編集をキャンセル</button>
+          <button id="event-trimmer-save" type="submit">設定を追加</button>
+        </div>
+      </form>
+      <div id="event-trimmer-settings-region" class="event-trimmer-settings" role="region" aria-label="保存した設定" tabindex="0" hidden>
+        <table aria-label="保存した設定">
+          <thead>
+            <tr>
+              <th scope="col">見本ファイル</th>
+              <th scope="col">対象フォルダー</th>
+              <th scope="col">検索しきい値</th>
+              <th scope="col">削除範囲</th>
+              <th scope="col">操作</th>
+            </tr>
+          </thead>
+          <tbody id="event-trimmer-settings"></tbody>
+        </table>
+      </div>
+      <div class="event-trimmer-progress">
+        <div class="event-trimmer-spinner">
+          <button id="event-trimmer-spinner" class="sync-spinner" type="button" aria-label="Eventトリマーの進捗"
+                  aria-controls="event-trimmer-spinner-status" data-spinner-progress hidden></button>
+          <span id="event-trimmer-spinner-status" class="spinner-hint" role="status"></span>
+        </div>
+        <span id="event-trimmer-status" role="status"></span>
+      </div>
+      <ul id="event-trimmer-errors" class="event-trimmer-list" hidden></ul>
+      <form method="dialog" class="dialog-actions">
+        <button id="event-trimmer-retry" type="button" hidden>登録を再試行</button>
+        <button id="event-trimmer-stop" type="button" hidden>停止</button>
+        <button type="submit">閉じる</button>
+      </form>
+    </dialog>
+
     <!-- 再生できない動画の修復の確認（削除の確認と同じ見た目） -->
     <dialog id="repair-dialog" class="dialog">
       <form method="dialog">
@@ -330,9 +432,10 @@
         <ul id="search-files-list" class="search-files-list" aria-label="検索の見本" hidden></ul>
         <details id="search-advanced" class="search-advanced">
           <summary>類似検索の設定</summary>
-          <label><input id="search-use-keys" type="checkbox" /> 🗝️のファイルを見本に使う</label>
+          <label><input id="search-key-enabled" type="checkbox" aria-controls="search-key-list" disabled /> 🗝️見本を使用</label>
+          <div id="search-key-list" class="search-key-list" role="group" aria-label="🗝️見本一覧" hidden></div>
           <label for="search-threshold">類似度のしきい値</label>
-          <input id="search-threshold" type="number" min="0" max="1" step="any" inputmode="decimal" />
+          <input id="search-threshold" type="number" min="0" max="1" step="any" inputmode="decimal" disabled />
         </details>
         <p id="search-progress" class="status" role="status" hidden></p>
       </form>
@@ -357,6 +460,16 @@
           <button id="bookmark-delete" type="button" class="danger bookmark-delete">削除</button>
           <button value="cancel" type="submit" formnovalidate>キャンセル</button>
           <button id="bookmark-ok" value="ok" type="submit">保存</button>
+        </div>
+      </form>
+    </dialog>
+    <dialog id="shared-url-dialog" class="dialog" aria-labelledby="shared-url-title">
+      <form method="dialog">
+        <h2 id="shared-url-title">検索結果の共有URL</h2>
+        <input id="shared-url-input" class="rename-input" type="text" aria-label="共有URL" readonly />
+        <div class="dialog-actions">
+          <button type="submit">閉じる</button>
+          <button id="shared-url-copy" type="button">URLをコピー</button>
         </div>
       </form>
     </dialog>
@@ -386,17 +499,21 @@
     </div>
 
     <!-- 引っ張って更新の目印（タッチ端末で一番上から下へ引いている間だけ、ページを下げてできたすき間に表示） -->
-    <div id="pull-refresh" class="pull-refresh" aria-hidden="true" hidden><svg class="pull-refresh-ring" viewBox="0 0 54 54" aria-hidden="true"><circle cx="27" cy="27" r="25"></circle></svg><svg class="overlay-icon" data-icon="refresh" aria-hidden="true"></svg></div>
+    <button id="pull-refresh" class="pull-refresh" type="button" aria-hidden="true" tabindex="-1" aria-label="ページを再読み込み中"
+            aria-controls="pull-refresh-status" data-spinner-progress hidden><svg class="pull-refresh-ring" viewBox="0 0 54 54" aria-hidden="true"><circle cx="27" cy="27" r="25"></circle></svg><svg class="overlay-icon" data-icon="refresh" aria-hidden="true"></svg><span id="pull-refresh-status" class="pull-refresh-status" role="status">ページを再読み込み中</span></button>
 
     <!-- 通信待ちのスピナー。中止できる検索中はボタンを出す。 -->
-    <div id="spinner" class="spinner-backdrop" hidden>
-      <div class="spinner" aria-label="読み込み中"></div>
+    <dialog id="spinner" class="spinner-backdrop" aria-labelledby="spinner-status" hidden>
+      <button id="spinner-trigger" class="spinner" type="button" aria-label="処理の進捗"
+              aria-controls="spinner-status" data-spinner-progress></button>
+      <div id="spinner-status" class="spinner-status" role="status">読み込み中</div>
       <button id="cancel-comparison" class="spinner-cancel" type="button" hidden>検索を中止</button>
-    </div>
+    </dialog>
 
     <!-- 画像の拡大・慣性つき移動（anvaka/panzoom 9.4.3、MITライセンス、同梱） -->
     <script src="/vendor/anvaka-panzoom.min.js"></script>
     <script src="/icons.js"></script>
+    <script src="/tags.js"></script>
     <script src="/explorer.js"></script>
   </body>
 </html>

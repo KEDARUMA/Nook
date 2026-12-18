@@ -83,14 +83,9 @@
   fill: currentColor;
 }
 
-/* 押下で塗り版に替わるアイコン（★）: 普段は輪郭版、押下中は塗り版を出す。 */
-.overlay-icon .icon-on,
-.star-toggle[aria-pressed="true"] .overlay-icon .icon-off {
+/* 輪郭版と塗り版を両方持つアイコンは、初期状態では輪郭を使う。 */
+.overlay-icon .icon-on {
   display: none;
-}
-
-.star-toggle[aria-pressed="true"] .overlay-icon .icon-on {
-  display: inline;
 }
 
 .overlay-button {

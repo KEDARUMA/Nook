@@ -37,10 +37,6 @@
   color: var(--accent);
 }
 
-.comic-desktop .star-toggle[aria-pressed="true"] {
-  color: var(--star);
-}
-
 /* 展開中はアイコンを消していても「展開中…」を見せる。 */
 .media-overlay.comic-overlay.comic-loading .comic-counter {
   opacity: 1;

@@ -225,7 +225,7 @@ def ledger_targets(ledger: sqlite3.Connection, roots: Iterable[Path]) -> dict[st
 
 
 def _pending_targets(
-    ledger: sqlite3.Connection, roots: Iterable[Path],
+    ledger: sqlite3.Connection, roots: Iterable[Path], only_paths: set[str] | None = None,
 ) -> tuple[dict[str, tuple[int, int]], dict[str, bytes], bool]:
     """同期で変更されたパスから、最新の台帳情報と処理済み判定に使う版を取る。"""
     scopes = tuple(root.parts for root in roots)
@@ -236,6 +236,8 @@ def _pending_targets(
         "SELECT p.path, p.revision, f.size, f.mtime_ns FROM rag_pending p"
         " LEFT JOIN files f ON f.path = p.path"
     ):
+        if only_paths is not None and path not in only_paths:
+            continue
         revisions[path] = revision
         parts = Path(path).parts
         if THUMB_DIR_NAME in parts or file_kind(parts[-1]) is None:
@@ -254,6 +256,8 @@ def run_index(
     progress: Callable[[dict], None] = lambda values: None,
     *,
     pending_only: bool = False,
+    only_paths: set[str] | None = None,
+    report_stage: Callable[[str, str], None] | None = None,
 ) -> dict:
     """台帳との差分を登録し、集計を返す。"""
     from .embedder import get_embedder
@@ -264,7 +268,7 @@ def run_index(
     connection = rag_state.connect(state_path)
     try:
         if pending_only:
-            targets, revisions, has_supported_paths = _pending_targets(ledger, roots)
+            targets, revisions, has_supported_paths = _pending_targets(ledger, roots, only_paths)
             known = {}
             for path in revisions:
                 stat = connection.execute("SELECT size, mtime_ns FROM files WHERE path = ?", (path,)).fetchone()
@@ -294,13 +298,15 @@ def run_index(
                     progress({"total": len(todo), "done": done, "current": path})
                     saved = _index_one(
                         Path(path), targets[path], connection, client, embedder, extract_pages, result,
-                        verify_stat=pending_only,
+                        verify_stat=pending_only, report_stage=report_stage,
                     )
                     if pending_only and not saved:
                         del revisions[path]
                 # どこからも参照されない内容のポイントを消す。
                 orphans = rag_state.orphan_contents(connection)
                 if orphans:
+                    if report_stage is not None:
+                        report_stage("indexing", "")
                     store.delete_contents(client, orphans)
                     connection.executemany("DELETE FROM contents WHERE content_id = ?", [(item,) for item in orphans])
                     connection.commit()
@@ -326,6 +332,7 @@ def _verify_file_stat(path: Path, stat: tuple[int, int]) -> None:
 
 def _index_one(
     path: Path, stat: tuple[int, int], connection, client, embedder, extract_pages, result, *, verify_stat: bool = False,
+    report_stage: Callable[[str, str], None] | None = None,
 ) -> bool:
     """1ファイルを登録する。失敗したら登録を外し、次回の登録でやり直させる。"""
     from . import store
@@ -337,9 +344,13 @@ def _index_one(
         content_id = content_id_of(path)
         row = connection.execute("SELECT 1 FROM contents WHERE content_id = ?", (content_id,)).fetchone()
         if row is None:
+            if report_stage is not None:
+                report_stage("embedding", key)
             points = build_points(path, file_kind(path.name), content_id, embedder, extract_pages)
             if verify_stat:
                 _verify_file_stat(path, stat)
+            if report_stage is not None:
+                report_stage("indexing", key)
             store.upsert_points(client, points)
             connection.execute(
                 "INSERT OR REPLACE INTO contents (content_id, kind, status, error, point_count, indexed_at)"
@@ -349,6 +360,8 @@ def _index_one(
             )
             result["indexed"] += 1
         else:
+            if report_stage is not None:
+                report_stage("indexing", key)
             result["reused"] += 1
         connection.execute(
             "INSERT OR REPLACE INTO files (path, content_id, size, mtime_ns) VALUES (?, ?, ?, ?)",

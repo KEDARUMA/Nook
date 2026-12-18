@@ -18,7 +18,7 @@ from dataclasses import dataclass
 from datetime import datetime, timezone
 from pathlib import Path
 from stat import S_ISDIR
-from typing import Callable, Iterable
+from typing import Callable, Iterable, TypeVar
 
 # 定数: 台帳の既定の保存先（RAGのindex_state.sqlite3とは別）。
 DEFAULT_LEDGER_PATH = Path("/home/argonaut/runtime/file_ledger.sqlite3")
@@ -291,9 +291,28 @@ class _Committer:
         self.last = time.monotonic()
 
 
+# 型: 件数を数える工程でも、元の項目の型を保持する。
+_ProgressItem = TypeVar("_ProgressItem")
+_ReportStage = Callable[[str, int, int | None], None]
+
+
+def _track_sync(
+    values: Iterable[_ProgressItem], total: int, stage: str, report: _ReportStage,
+) -> Iterable[_ProgressItem]:
+    """工程の開始・完了と、処理中は一定間隔で実測した件数を通知する。"""
+    report(stage, 0, total)
+    last = time.monotonic()
+    for done, value in enumerate(values, 1):
+        yield value
+        now = time.monotonic()
+        if done == total or now - last >= 0.5:
+            report(stage, done, total)
+            last = now
+
+
 def _full_update(
     connection: sqlite3.Connection, folder: Path, summary: dict, now: str, progress: Callable[[str], None],
-    committer: _Committer,
+    committer: _Committer, report: _ReportStage,
 ) -> list[tuple[Path, int, int]]:
     """フォルダー以下を全件走査して台帳とフォルダーの記録を更新し、調べる動画を返す。
 
@@ -302,6 +321,7 @@ def _full_update(
     prefix = _prefix(folder)
     failed_dirs: list[str] = []
     dir_times: dict[str, int] = {}
+    report("scan", 0, None)
     paths = _walk(folder, failed_dirs, dir_times)
     progress(f"台帳: {folder} のファイル {len(paths)}件を確認しています…")
     summary["walk_errors"] += len(failed_dirs)
@@ -322,7 +342,8 @@ def _full_update(
     seen: set[str] = set()
     to_probe: list[tuple[Path, int, int]] = []
     with ThreadPoolExecutor(STAT_WORKERS) as pool:
-        for count, (path, stat) in enumerate(pool.map(_stat, paths), 1):
+        checks = _track_sync(pool.map(_stat, paths), len(paths), "files", report)
+        for count, (path, stat) in enumerate(checks, 1):
             if count % 5000 == 0:
                 progress(f"台帳: {count}/{len(paths)}件確認")
             if stat is None:
@@ -343,6 +364,7 @@ def _full_update(
     summary["files"] += len(seen)
 
     # 消えたファイルを台帳から消す（読めなかったフォルダー以下は残す）。
+    report("ledger", 0, None)
     for key in set(known) - seen:
         if any(key.startswith(failed) for failed in failed_dirs):
             continue
@@ -361,7 +383,7 @@ def _full_update(
 
 def _refresh_file_stats(
     connection: sqlite3.Connection, folder: Path, summary: dict, now: str, progress: Callable[[str], None],
-    committer: _Committer, check_modified: Callable[[str], bool],
+    committer: _Committer, check_modified: Callable[[str], bool], report: _ReportStage,
 ) -> None:
     """指定された既存ファイルの上書きを検出し、台帳のサイズと日時を更新する。"""
     prefix = _prefix(folder)
@@ -375,7 +397,7 @@ def _refresh_file_stats(
     if known:
         progress(f"台帳: {folder} の登録対象ファイル {len(known)}件の更新を確認しています…")
     with ThreadPoolExecutor(STAT_WORKERS) as pool:
-        for path, stat in pool.map(_stat, map(Path, known)):
+        for path, stat in _track_sync(pool.map(_stat, map(Path, known)), len(known), "files", report):
             if stat is None or S_ISDIR(stat.st_mode):
                 continue
             key = str(path)
@@ -392,20 +414,21 @@ def _refresh_file_stats(
 
 def _dir_update(
     connection: sqlite3.Connection, folder: Path, summary: dict, now: str, progress: Callable[[str], None],
-    committer: _Committer, check_modified: Callable[[str], bool] | None,
+    committer: _Committer, check_modified: Callable[[str], bool] | None, report: _ReportStage,
 ) -> list[tuple[Path, int, int]]:
     """記録したフォルダーの更新日時を比べ、変わったフォルダーの直下だけ読んでファイルの増減を反映する。
 
     フォルダーの更新日時は、そのフォルダーのファイルを反映し終えてから記録する（途中で止まっても次回読み直す）。
     """
     if check_modified is not None:
-        _refresh_file_stats(connection, folder, summary, now, progress, committer, check_modified)
+        _refresh_file_stats(connection, folder, summary, now, progress, committer, check_modified, report)
         committer.commit()
     known_dirs = _known_dirs(connection, folder)
     progress(f"台帳: {folder} のフォルダー {len(known_dirs)}件の更新日時を確認しています…")
     pending: list[Path] = []
     with ThreadPoolExecutor(STAT_WORKERS) as pool:
-        for key, current in zip(known_dirs, pool.map(_dir_mtime, known_dirs)):
+        checks = zip(known_dirs, pool.map(_dir_mtime, known_dirs))
+        for key, current in _track_sync(checks, len(known_dirs), "folders", report):
             if isinstance(current, OSError):
                 summary["walk_errors"] += 1
             elif current is None:
@@ -417,7 +440,7 @@ def _dir_update(
         # 変わったフォルダーの直下を読み、新しいサブフォルダーは続けて読む。
         while pending:
             progress(f"台帳: 更新されたフォルダー {len(pending)}件の中身を確認しています…")
-            listings = list(pool.map(_try_list_dir, pending))
+            listings = list(_track_sync(pool.map(_try_list_dir, pending), len(pending), "listings", report))
             summary["scanned_dirs"] += len(pending)
             next_pending: list[Path] = []
             new_paths: list[Path] = []
@@ -447,7 +470,8 @@ def _dir_update(
                     committer.tick()
                 next_pending.extend(Path(path) for path in sorted(current_dirs - recorded_dirs))
                 dir_times.append((key, mtime_ns))
-            for path, stat in pool.map(_stat, new_paths):
+            checks = pool.map(_stat, new_paths)
+            for path, stat in _track_sync(checks, len(new_paths), "new-files", report):
                 if stat is None:
                     continue
                 connection.execute(
@@ -456,6 +480,7 @@ def _dir_update(
                 )
                 summary["added"] += 1
                 committer.tick()
+            report("ledger", 0, None)
             connection.executemany("INSERT OR REPLACE INTO dirs (path, mtime_ns) VALUES (?, ?)", dir_times)
             committer.commit()
             pending = next_pending
@@ -484,6 +509,7 @@ def update_ledger(
     full: bool = False,
     pause: Callable[[], None] | None = None,
     check_modified: Callable[[str], bool] | None = None,
+    report_progress: Callable[[Path, str, int, int | None], None] | None = None,
 ) -> dict:
     """フォルダー以下の台帳を差分更新し、件数の集計を返す。
 
@@ -503,17 +529,25 @@ def update_ledger(
     committer = _Committer(connection, pause)
     for folder in folders:
         folder = Path(folder)
+
+        def report(stage: str, done: int, total: int | None) -> None:
+            """現在の共有フォルダーと工程をまとめて通知する。"""
+            if report_progress is not None:
+                report_progress(folder, stage, done, total)
+
+        report("prepare", 0, None)
         if full or str(folder) not in _known_dirs(connection, folder):
             summary["full_scans"] += 1
-            to_probe = _full_update(connection, folder, summary, now, progress, committer)
+            to_probe = _full_update(connection, folder, summary, now, progress, committer, report)
         else:
-            to_probe = _dir_update(connection, folder, summary, now, progress, committer, check_modified)
+            to_probe = _dir_update(connection, folder, summary, now, progress, committer, check_modified, report)
 
         if to_probe:
             progress(f"台帳: 新しい・変わった動画 {len(to_probe)}本の情報を調べています…")
         with ThreadPoolExecutor(PROBE_WORKERS) as pool:
             results = pool.map(lambda item: (item, probe(item[0])), to_probe)
-            for count, ((path, size, mtime_ns), info) in enumerate(results, 1):
+            checks = _track_sync(results, len(to_probe), "videos", report) if to_probe else results
+            for count, ((path, size, mtime_ns), info) in enumerate(checks, 1):
                 connection.execute(
                     "INSERT OR REPLACE INTO videos (path, size, mtime_ns, duration, fps, width, height, codec, error)"
                     " VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)",
@@ -525,6 +559,7 @@ def update_ledger(
                 committer.tick()
                 if count % 100 == 0:
                     progress(f"台帳: 動画の情報 {count}/{len(to_probe)}本")
+        report("ledger", 0, None)
         committer.commit()
     return summary
 

@@ -10,8 +10,7 @@ const overlay = {
   closeButton: document.getElementById("overlay-close"),
   prevButton: document.getElementById("overlay-prev"),
   nextButton: document.getElementById("overlay-next"),
-  starButton: document.getElementById("overlay-star"),
-  starBadge: document.getElementById("overlay-star-badge"),
+  tagButton: document.getElementById("overlay-tags"),
   autoplayButton: document.getElementById("overlay-autoplay"),
   autoplayModeButton: document.getElementById("overlay-autoplay-mode"),
   speedButton: document.getElementById("overlay-speed"),
@@ -59,13 +58,9 @@ function updatePlayButton() {
   overlay.playButton.setAttribute("aria-label", overlay.playButton.title);
 }
 
-// 関数: 重ね表示の★を表示中の項目に合わせる。
-function updateOverlayStar() {
-  const level = starLevelOf(overlayEntry);
-  overlay.starButton.setAttribute("aria-pressed", String(level !== null));
-  overlay.starButton.title = `★（${starLevelText(level)}）`;
-  overlay.starButton.setAttribute("aria-label", overlay.starButton.title);
-  updateStarLevelBadge(overlay.starButton, overlay.starBadge, level);
+// 関数: 表示中のファイルにタグが付いているか、編集ボタンに反映する。
+function updateOverlayTags() {
+  overlay.tagButton.setAttribute("aria-pressed", String(tagsForFile(overlayEntry?.path).length > 0));
 }
 // 状態: 重ね表示中の項目。
 let overlayEntry = null;
@@ -148,7 +143,7 @@ function updateNavButtons() {
   const { prev, next } = overlayEntry ? siblingMedia(overlayEntry) : { prev: null, next: null };
   overlay.prevButton.disabled = !prev;
   overlay.nextButton.disabled = !next;
-  updateOverlayStar();
+  updateOverlayTags();
   updateAutoplayButtons();
   // 宛先が未指定ならコピー・移動できない。
   // 共有フォルダー（ルート）は削除・リネーム・コピー・移動できず、フォルダーは詳細を出せない。
@@ -242,18 +237,23 @@ function playVideo(video) {
 const REPAIR_CHECK_EXTENSIONS = ["mp4", "m4v", "mov"];
 
 // 関数: 修復できる動画を、確認してから直して一覧を読み直す。修復できたらtrue。
-// infoはサーバーの判定（kind: remux＝MPEG-TSの詰め替え、transcode＝H.264への変換、video_codec: 映像の形式）。
+// infoはサーバーの判定（詰め替え・H.264変換・時刻補正・動きの補間と映像の形式）。
 async function confirmRepairVideo(entry, info) {
   const path = displayPath(entry.path);
   elements.repairMessage.textContent =
-    info.kind === "transcode"
-      ? `「${path}」は映像の形式（${info.video_codec}）がブラウザで再生できません。H.264へ変換して修復しますか？` +
-        "画質が少し変わり、元のファイルは変換したものに置き換わります。長い動画は時間がかかります。"
-      : `「${path}」は中身の形式（MPEG-TS）が合わず再生できません。画質を変えずにmp4へ詰め替えて修復しますか？元のファイルは修復したものに置き換わります。`;
+    {
+      motion: `「${path}」は3コマ周期で動きに偏りがあります。対象の区間を補間して滑らかにしますか？` +
+        "音声はそのままコピーします。映像の見え方が変わる場合があり、検証後に元のファイルを置き換えます。",
+      retime: `「${path}」はフレーム間隔が繰り返し乱れています。音声をそのままコピーし、映像を等間隔に並べ直しますか？` +
+        "映像を再エンコードするため画質が変わる場合があり、検証後に元のファイルを置き換えます。",
+      transcode: `「${path}」は映像の形式（${info.video_codec}）がブラウザで再生できません。H.264へ変換して修復しますか？` +
+        "画質が少し変わり、元のファイルは変換したものに置き換わります。長い動画は時間がかかります。",
+      remux: `「${path}」は中身の形式（MPEG-TS）が合わず再生できません。画質を変えずにmp4へ詰め替えて修復しますか？元のファイルは修復したものに置き換わります。`,
+    }[info.kind];
   if ((await showDialog(elements.repairDialog)) !== "ok") return false;
-  showStatus(info.kind === "transcode" ? "変換して修復中…（長い動画は時間がかかります）" : "修復中…");
+  showStatus(info.kind === "remux" ? "修復中…" : "映像を再エンコードして修復中…（長い動画は時間がかかります）");
   try {
-    await callApi("/api/video/repair", { path: entry.path });
+    await callApi("/api/video/repair", { path: entry.path, kind: info.kind });
   } catch (error) {
     showStatus(`修復できません: ${path} ${error.message}`, true);
     return false;
@@ -272,7 +272,7 @@ async function repairEntry(entry) {
   }
   let info;
   try {
-    info = await callApi(`/api/video/repairable?path=${encodeURIComponent(entry.path)}`);
+    info = await callApi(`/api/video/repairable?${new URLSearchParams({ path: entry.path, motion: "1" })}`);
   } catch (error) {
     showStatus(`修復できるか調べられません: ${displayPath(entry.path)} ${error.message}`, true);
     return;
@@ -853,16 +853,12 @@ function closeOverlay({ switching = false } = {}) {
 // イベント: ✖で閉じる。
 overlay.closeButton.addEventListener("click", closeOverlay);
 
-// イベント: 重ね表示の★の段階をメニューから選ぶ（一覧・RAG検索の★と共有）。
-overlay.starButton.addEventListener("click", () => {
+// イベント: プレビューからファイルのタグを編集する。
+overlay.tagButton.addEventListener("click", () => {
   const entry = overlayEntry;
   if (!entry) return;
   showControls();
-  openStarMenu(entry, overlay.starButton, () => {
-    // 一覧側の同じ項目にも反映する。
-    renderTable();
-    if (overlayEntry === entry) updateOverlayStar();
-  });
+  openTagMenu(entry);
 });
 
 // 関数: 表示中の動画を指定秒数だけ戻す（負）・進める（正）。先頭・末尾で止める。
@@ -1556,7 +1552,7 @@ const COMIC_ICONS = {
   close: "close",
   prevZip: "skip_previous",
   nextZip: "skip_next",
-  star: "star",
+  tag: "tag",
   rename: "edit",
   copyTo: "content_copy",
   moveTo: "drive_file_move",
@@ -1630,16 +1626,11 @@ const COMIC_MENU_ITEMS = [
   },
   {
     id: "star",
-    label: "ブックマーク（★）",
-    className: "star-toggle",
-    icon: () => COMIC_ICONS.star,
-    title: () => {
-      const level = starLevelOf(comicState.entry);
-      return `★（${starLevelText(level)}）`;
-    },
-    pressed: () => starLevelOf(comicState.entry) !== null,
-    badge: () => Math.max(starLevelOf(comicState.entry) ?? 0, 0),
-    run: () => toggleComicStar(),
+    label: "タグを編集",
+    className: "tag-toggle",
+    icon: () => COMIC_ICONS.tag,
+    pressed: () => tagsForFile(comicState.entry?.path).length > 0,
+    run: () => openTagMenu(comicState.entry),
   },
   {
     id: "copyTo",
@@ -1804,9 +1795,9 @@ function comicPrevIndex(index) {
   return last >= 1 && comicGroup(last - 1).length === 2 ? last - 1 : last;
 }
 
-// 関数: SVGアイコン要素を作る（★は押下時に塗り版を出す）。
+// 関数: 書庫のメニューに使うSVGアイコン要素を作る。
 function comicIcon(name) {
-  return createIcon(name, "overlay-icon", name === COMIC_ICONS.star ? "star_fill" : "");
+  return createIcon(name, "overlay-icon");
 }
 
 // 定数: PCで動画プレビューと同じ右端の縦一列に置く項目（動画と同じ順: ✖・🗑・✏・★・コピー・移動）。
@@ -1861,9 +1852,7 @@ function comicMenuButton(item, baseClass) {
   } else {
     button.disabled = disabled;
   }
-  // ★の数字の段階は絵の代わりに色付きバッジを出す。
-  const badge = item.badge?.();
-  button.append(badge ? starBadge(badge) : comicIcon(item.icon()));
+  button.append(comicIcon(item.icon()));
   button.addEventListener("click", () => {
     if (isSoftDisabled(button)) return;
     item.run();
@@ -2306,20 +2295,6 @@ async function withComicControlsPaused(task) {
   } finally {
     if (comicState.entry && !comicState.editing) showComicControls(card);
   }
-}
-
-// 関数: 表示中の書庫の★の段階をメニューから選ぶ（一覧・RAG検索の★と共有）。
-// メニューは見えている★ボタンの下（タップエリアから開いたなど見えなければ画面中央）に出す。
-function toggleComicStar() {
-  const entry = comicState.entry;
-  if (!entry || !comicState.count) return;
-  const anchor = [...comic.root.querySelectorAll(".star-toggle")].find(
-    (button) => button.getBoundingClientRect().width && !comic.root.classList.contains("controls-hidden"),
-  );
-  openStarMenu(entry, anchor, () => {
-    renderTable();
-    if (comicState.entry === entry) renderComicMenu();
-  });
 }
 
 // 関数: 表示中の書庫の名前を変える。表示中のページはそのまま（展開はファイル番号で引き継がれる）。

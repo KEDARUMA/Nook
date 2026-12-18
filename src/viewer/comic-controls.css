@@ -1,9 +1,3 @@
-/* ★: 付いている・★一覧表示中は黄色で塗りつぶす。 */
-.star-toggle[aria-pressed="true"] {
-  color: var(--star);
-}
-
-
 /* 削除は注意カラー（赤背景・白アイコン）。 */
 .overlay-button.danger {
   background: #d32f2f;
@@ -133,11 +127,6 @@
   justify-content: flex-end;
   gap: 8px;
   max-width: calc(100% - 24px - env(safe-area-inset-left, 0px) - env(safe-area-inset-right, 0px));
-}
-
-/* ★が付いているときは黄色（強調色より優先する）。 */
-.comic-menu .star-toggle[aria-pressed="true"] {
-  color: var(--star);
 }
 
 /* ✖だけ少し離して誤タップを防ぐ。 */

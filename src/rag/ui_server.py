@@ -21,6 +21,7 @@ from urllib.parse import parse_qs, quote
 PROJECT_DIRECTORY = Path(__file__).resolve().parent
 sys.path.insert(0, str(PROJECT_DIRECTORY.parent))
 
+from file_manager import tag_store
 from rag.archive import extract_archive, is_archive
 from rag.config import DATA_ROOTS, TEMP_ROOT, TEXT_CHUNK_OVERLAP, TEXT_CHUNK_SIZE
 from rag.duplicates import validate_delete_paths
@@ -109,8 +110,6 @@ DURATION_CACHE_LOCK = threading.Lock()
 UI_SEARCH_LIMIT = 100
 # 定数: ★を付けた検索結果の保存先（TEMP_ROOTの親＝ランタイム領域。一時領域の掃除対象外）。
 STARS_PATH = TEMP_ROOT.parent / "ui_stars.json"
-# 状態: ★保存ファイルの読み書きを保護するロック。
-STARS_LOCK = threading.Lock()
 # 定数: JSONリクエスト本文の上限バイト数。
 MAX_JSON_BODY_BYTES = 2 * 1024 * 1024
 # 状態: 同時処理時も検索（GPU推論）を1件ずつ実行するためのロック。
@@ -209,31 +208,9 @@ def _star_key(path: str, archive_member: str | None) -> str:
 
 
 def _load_stars() -> list[dict]:
-    """★の一覧を読み込む。未作成なら空、壊れていればエラーにして上書きを防ぐ。"""
-    if not STARS_PATH.is_file():
-        return []
-    try:
-        data = json.loads(STARS_PATH.read_text(encoding="utf-8"))
-    except (OSError, json.JSONDecodeError) as error:
-        raise RuntimeError(f"★の保存ファイルを読み込めません: {error}") from error
-    stars = data.get("stars") if isinstance(data, dict) else None
-    if not isinstance(stars, list):
-        raise RuntimeError("★の保存ファイルの形式が正しくありません")
-    return stars
-
-
-def _save_stars(stars: list[dict]) -> None:
-    """★の一覧を一時ファイル経由で置き換え保存する。"""
-    STARS_PATH.parent.mkdir(parents=True, exist_ok=True)
-    temporary_path = STARS_PATH.with_name(f"{STARS_PATH.name}.{uuid.uuid4().hex}.tmp")
-    try:
-        temporary_path.write_text(
-            json.dumps({"version": 1, "stars": stars}, ensure_ascii=False),
-            encoding="utf-8",
-        )
-        temporary_path.replace(STARS_PATH)
-    finally:
-        temporary_path.unlink(missing_ok=True)
+    """RAGの★一覧には、従来の★・数字・カギが付く項目を返す。"""
+    return [star for star in tag_store.load(STARS_PATH)["stars"]
+            if tag_store.LEGACY_IDS.intersection(tag_store.assigned_ids(star))]
 
 
 def _update_stars(request: dict) -> list[dict]:
@@ -252,8 +229,11 @@ def _update_stars(request: dict) -> list[dict]:
     else:
         raise ValueError("未対応の★操作です")
 
-    with STARS_LOCK:
-        stars = [star for star in _load_stars() if star.get("key") != key]
+    with tag_store.locked(STARS_PATH):
+        data = tag_store.load(STARS_PATH)
+        record = next((star for star in data["stars"] if star.get("key") == key), None)
+        other = [tag for tag in tag_store.assigned_ids(record) if tag not in tag_store.LEGACY_IDS] if record else []
+        stars = [star for star in data["stars"] if star.get("key") != key]
         if action == "add":
             stars.insert(
                 0,
@@ -261,10 +241,14 @@ def _update_stars(request: dict) -> list[dict]:
                     "key": key,
                     "starred_at": time.strftime("%Y-%m-%dT%H:%M:%S%z"),
                     "result": result,
+                    "tag_ids": [*other, "legacy-0"],
                 },
             )
-        _save_stars(stars)
-    return stars
+        elif other:
+            stars.insert(0, {**record, "tag_ids": other})
+        data.update(stars=stars, version=2)
+        tag_store.save(STARS_PATH, data)
+        return _load_stars()
 
 
 def _record_index_progress(progress: dict) -> None:
@@ -446,14 +430,16 @@ def _run_grouping_job() -> None:
 def _remove_stars_for_paths(paths: list[str]) -> None:
     """削除したファイル（ZIP内メンバー含む）の★を外す。"""
     removed = set(paths)
-    with STARS_LOCK:
-        stars = _load_stars()
+    with tag_store.locked(STARS_PATH):
+        data = tag_store.load(STARS_PATH)
+        stars = data["stars"]
         kept = [
             star for star in stars
             if (star.get("result") or {}).get("path") not in removed
         ]
         if len(kept) != len(stars):
-            _save_stars(kept)
+            data["stars"] = kept
+            tag_store.save(STARS_PATH, data)
 
 
 def _run_delete_job(paths: list[Path], requested_paths: list[str]) -> None:
@@ -691,8 +677,7 @@ class RAGRequestHandler(BaseHTTPRequestHandler):
             return
         if request_path == "/api/stars":
             try:
-                with STARS_LOCK:
-                    stars = _load_stars()
+                stars = _load_stars()
             except RuntimeError as error:
                 self._send_json(500, {"error": str(error)})
                 return

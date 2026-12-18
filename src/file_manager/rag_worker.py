@@ -42,7 +42,8 @@ def main() -> int:
         if now - last_write < PROGRESS_INTERVAL and progress["done"] not in (0, progress["total"]):
             return
         last_write = now
-        job.write_status(status_file, {**job.IDLE_STATUS, "running": True, "progress": dict(progress)})
+        job.write_status(status_file, {**job.IDLE_STATUS, "running": True, "progress": dict(progress),
+                                       "pending_only": arguments.pending_only})
 
     LOGGER.info("RAG登録開始: pid=%s roots=%s", os.getpid(), arguments.root)
     result, error = None, ""

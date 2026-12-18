@@ -30,11 +30,9 @@
         <button id="overlay-rename" class="overlay-button" type="button" aria-label="リネーム" title="リネーム">
           <svg class="overlay-icon" data-icon="edit" aria-hidden="true"></svg>
         </button>
-        <!-- ★アイコン（表示中ファイルの★付け外し） -->
-        <button id="overlay-star" class="overlay-button star-toggle" type="button" aria-label="★" title="★" aria-pressed="false">
-          <svg class="overlay-icon" data-icon="star" data-icon-filled="star_fill" aria-hidden="true"></svg>
-          <!-- ★の数字の段階（1〜10）は★の絵の代わりに色付きバッジを出す -->
-          <span id="overlay-star-badge" class="star-badge" hidden></span>
+        <!-- 表示中のファイルのタグを編集する。 -->
+        <button id="overlay-tags" class="overlay-button tag-toggle" type="button" aria-label="タグを編集" title="タグを編集" aria-haspopup="dialog" aria-pressed="false">
+          <svg class="overlay-icon" data-icon="tag" aria-hidden="true"></svg>
         </button>
         <!-- 重なり四角アイコン（表示中のファイルを宛先へコピー） -->
         <button id="overlay-copy" class="overlay-button" type="button" aria-label="宛先へコピー" title="宛先へコピー（長押し・右クリックで履歴から）">

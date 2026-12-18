@@ -125,19 +125,30 @@ def search_similar(
 
 def _reference_vectors(client, path: Path, content_id: str, extract_pages: ExtractPages) -> list:
     """見本の登録済みベクトルを優先し、なければ一時的に計算する。"""
-    from . import store
+    if file_kind(path.name) is None:
+        raise ValueError("類似検索できない種類のファイルです")
+    return registered_reference_vectors(client, content_id) or build_reference_vectors(path, content_id, extract_pages)
+
+
+def build_reference_vectors(path: Path, content_id: str, extract_pages: ExtractPages) -> list:
+    """見本から検索に使うベクトルを作成する。"""
     from .embedder import get_embedder
 
     kind = file_kind(path.name)
     if kind is None:
         raise ValueError("類似検索できない種類のファイルです")
-    points = store.content_vectors(client, content_id, MAX_STORED_VECTORS)
-    if points:
-        # IDの順は時刻・ページの順ではないので、時刻・ページで並べてから等間隔に選ぶ。
-        points.sort(key=lambda point: ((point.payload or {}).get("time", 0), (point.payload or {}).get("page", 0)))
-        return [point.vector for point in _spread(points, MAX_QUERY_VECTORS)]
     built = build_points(path, kind, content_id, get_embedder(), extract_pages)
     return [point.vector for point in _spread(built, MAX_QUERY_VECTORS)]
+
+
+def registered_reference_vectors(client, content_id: str) -> list:
+    """登録済みの見本ベクトルを既存の検索と同じ順序・上限で取る。"""
+    from . import store
+
+    points = store.content_vectors(client, content_id, MAX_STORED_VECTORS)
+    # IDの順は時刻・ページの順ではないので、時刻・ページで並べてから等間隔に選ぶ。
+    points.sort(key=lambda point: ((point.payload or {}).get("time", 0), (point.payload or {}).get("page", 0)))
+    return [point.vector for point in _spread(points, MAX_QUERY_VECTORS)]
 
 
 def search_references(
@@ -158,3 +169,63 @@ def search_references(
     if not vectors:
         raise ValueError("見本から検索に使える内容を取り出せません")
     return _search_vectors(vectors, scope_keys, state_path, threshold=threshold, allow_path=allow_path)
+
+
+def search_event_videos(
+    reference_vectors: list, scope_keys: list[str], state_path: Path,
+    *, threshold: float, allow_path: Callable[[str], bool], progress: Callable[[int, int], None],
+) -> list[dict]:
+    """登録済み動画の全ベクトルを照合し、表示用の件数上限なしで該当パスを返す。"""
+    from rag.duplicates import normalize_vectors
+    from . import store
+
+    candidates: dict[str, dict[str, dict]] = {}
+    counts = {}
+    with closing(rag_state.connect(state_path)) as connection:
+        for scope in scope_keys:
+            rows = connection.execute(
+                "SELECT f.content_id, f.path, f.size, f.mtime_ns, c.point_count "
+                "FROM files AS f JOIN contents AS c USING(content_id) WHERE c.kind = 'video' "
+                "AND c.status = 'ok' AND c.point_count > 0 AND "
+                + rag_state.under_condition("f.path"), rag_state.under_params(scope),
+            )
+            for content_id, path, size, mtime, count in rows:
+                if allow_path(path):
+                    candidates.setdefault(content_id, {})[path] = {"path": path, "size": size, "mtime_ns": mtime}
+                    counts[content_id] = count
+    total = sum(counts.values())
+    progress(0, total)
+    if not candidates:
+        return []
+
+    matched = set()
+    received = dict.fromkeys(counts, 0)
+    done = 0
+    ids = list(counts)
+    if not reference_vectors:
+        raise ValueError("事前に見本のエンベディングを行ってください")
+    query = normalize_vectors(reference_vectors)
+    with closing(store.open_client()) as client:
+        for start in range(0, len(ids), SCOPE_FILTER_LIMIT):
+            batch = ids[start:start + SCOPE_FILTER_LIMIT]
+            query_filter = store.content_filter(batch)
+            offset = None
+            while True:
+                points, offset = client.scroll(
+                    collection_name=store.COLLECTION_NAME, scroll_filter=query_filter, limit=512,
+                    offset=offset, with_payload=["content_id"], with_vectors=True,
+                )
+                if points:
+                    scores = (normalize_vectors([point.vector for point in points]) @ query.T).max(axis=1)
+                    for point, score in zip(points, scores):
+                        content_id = point.payload["content_id"]
+                        received[content_id] += 1
+                        if float(score) >= threshold:
+                            matched.add(content_id)
+                done += len(points)
+                progress(done, total)
+                if offset is None:
+                    break
+    if received != counts:
+        raise RuntimeError("登録済みベクトルの件数が一致しません。同期してから実行してください")
+    return sorted((row for content_id in matched for row in candidates[content_id].values()), key=lambda row: row["path"])

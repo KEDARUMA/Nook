@@ -3,11 +3,16 @@
 モデル・Qdrantには接続せず、埋め込みとQdrantは偽物に差し替える。
 """
 
+import errno
 import importlib.util
+import io
 import os
+import shutil
+import subprocess
 import sys
 import tempfile
 import textwrap
+import threading
 import time
 import types
 import unittest
@@ -205,6 +210,19 @@ class ExplorerRagTests(unittest.TestCase):
         self.assertEqual(result["references"], 2)
         self.assertEqual([(entry["name"], entry["score"]) for entry in result["entries"]],
                          [("key B.jpg", 0.97), ("key A.jpg", 0.8)])
+        chosen = {str(files[0][0]): explorer.SEARCH_KEY_LEVEL, str(files[4][0]): explorer.SEARCH_KEY_LEVEL}
+        with patch.object(explorer, "search_contents", return_value={"entries": []}):
+            result = explorer.search_by_references(
+                self.roots, self.connection, {**options, "key_paths": ["0/旅行/key image.jpg"]}, [],
+                chosen, self.state_path,
+            )
+        self.assertEqual(result["references"], 1)
+        self.assertEqual([entry["name"] for entry in result["entries"]], ["key A.jpg"])
+        with self.assertRaisesRegex(explorer.ExplorerError, "タグが付いていません"):
+            explorer.search_by_references(
+                self.roots, self.connection, {**options, "key_paths": ["0/旅行/key A.jpg"]}, [],
+                chosen, self.state_path,
+            )
         with self.assertRaises(explorer.ExplorerError):
             explorer.search_by_references(self.roots, self.connection, {**options, "threshold": 2}, [], {}, self.state_path)
 
@@ -449,6 +467,334 @@ class ExplorerRagTests(unittest.TestCase):
         retried = rag_indexer.run_index(self.roots, self.ledger_path, self.state_path, None, pending_only=True)
         self.assertEqual((retried["indexed"], retried["failed"]), (1, 0))
         self.assertEqual(self.connection.execute("SELECT path FROM rag_pending").fetchall(), [])
+
+    def test_event_search_has_no_display_result_limit(self):
+        """しきい値で判定し、通常の表示上限を超える一致を全件返す。"""
+        with rag_state.connect(self.state_path) as state:
+            state.executemany(
+                "INSERT INTO contents VALUES (?, 'video', 'ok', '', ?, '')", (("many", 513), ("other", 1)),
+            )
+            rows = [(str(self.share_a / f"{i}.mp4"), "many", 1, 2) for i in range(205)]
+            state.executemany("INSERT INTO files VALUES (?, ?, ?, ?)", [
+                *rows, (str(self.share_a / "other.mp4"), "other", 1, 2),
+            ])
+        self.points.update({i: FakePoint(vector=[1.0, 0.0], payload={"content_id": "many"}) for i in range(513)})
+        self.points[514] = FakePoint(vector=[0.0, 1.0], payload={"content_id": "other"})
+        progress = []
+        result = rag_search.search_event_videos(
+            [[1.0, 0.0]], [str(self.share_a)], self.state_path, threshold=0.99,
+            allow_path=lambda path: True, progress=lambda done, total: progress.append((done, total)),
+        )
+        self.assertEqual({item["path"] for item in result}, {row[0] for row in rows})
+        self.assertEqual(progress, [(0, 514), (512, 514), (514, 514)])
+
+    def test_event_trimmer_runs_one_setting_and_retries_index_without_cutting_again(self):
+        """保存した1件を実行し、上書き後の登録失敗は動画を再編集せず再試行する。"""
+        if not shutil.which("ffmpeg") or not shutil.which("ffprobe"):
+            self.skipTest("ffmpeg・ffprobeがない環境")
+        reference = self.share_a / "旅行" / "海" / "beach.jpg"
+        reference_bytes = reference.read_bytes()
+        movie = self.share_a / "event.mp4"
+        subprocess.run(
+            ["ffmpeg", "-v", "error", "-f", "lavfi", "-i", "testsrc2=s=160x120:r=30:d=5",
+             "-f", "lavfi", "-i", "sine=d=5", "-c:v", "libx264", "-g", "30", "-sc_threshold", "0",
+             "-c:a", "aac", str(movie)],
+            check=True,
+        )
+        outside = self.share_b / "outside.mp4"
+        shutil.copy2(movie, outside)
+        outside_bytes = outside.read_bytes()
+
+        def packet_hashes(path):
+            """映像の圧縮済みパケットを照合し、再エンコードしていないことを確認する。"""
+            result = subprocess.check_output(
+                ["ffprobe", "-v", "error", "-select_streams", "v:0", "-show_entries", "packet=data_hash",
+                 "-show_data_hash", "sha256", "-of", "csv=p=0", str(path)],
+                text=True,
+            )
+            return result.splitlines()
+
+        original_packets = packet_hashes(movie)
+        self.update_ledger()
+
+        def points(path, kind, content_id, embedder, extract_pages):
+            """画像・動画の比較に同じベクトルを使い、処理の流れだけを検証する。"""
+            return [FakePoint(id=content_id, vector=[1.0, 0.0], payload={"content_id": content_id})]
+
+        def wait():
+            """ブラウザーの進捗確認と同様、保存した実行状態を読み直す。"""
+            deadline = time.monotonic() + 30
+            while time.monotonic() < deadline:
+                job = explorer.event_trimmer_status(self.roots, self.ledger_path)["job"]
+                if job and not job["running"]:
+                    return job
+                time.sleep(0.05)
+            self.fail("Eventトリマーが時間内に終了しません")
+
+        def action(**body):
+            """本番APIと同じ方法で設定を操作する。"""
+            return explorer.event_trimmer_action(self.roots, self.ledger_path, self.state_path, body)
+
+        reference_path = "0/旅行/海/beach.jpg"
+        first = action(action="save", reference=reference_path, scope="0", start=0.9, end=3.1)["settings"][0]
+        second = action(action="save", reference=reference_path, scope="0", start=0, end=1)["settings"][1]
+        self.assertEqual(first["threshold"], 0.99)
+        action(action="save", id=second["id"], reference=reference_path, scope="0", start=0, end=0.5)
+        store = sys.modules["file_manager.content_search.store"]
+        with patch.object(rag_indexer, "build_points", side_effect=points):
+            self.index()
+            with (
+                patch.object(store, "upsert_points", side_effect=RuntimeError("登録失敗を再現")),
+                patch.object(explorer.os, "chmod", side_effect=PermissionError(errno.EPERM, "権限変更不可")) as chmod,
+            ):
+                action(action="run", id=first["id"])
+                failed = wait()
+                chmod.assert_not_called()
+            self.assertEqual((failed["settingId"], failed["matched"], failed["edited"], failed["index_failed"]),
+                             (first["id"], 1, 1, 1))
+            self.assertEqual(failed["pending"], ["0/event.mp4"])
+            self.assertAlmostEqual(explorer._probe_format(movie)[1], 3.0, delta=0.08)
+            self.assertEqual(packet_hashes(movie), original_packets[:30] + original_packets[90:])
+            saved = movie.read_bytes()
+            action(action="retry")
+            completed = wait()
+        self.assertEqual((completed["stage"], completed["pending"]), ("done", []))
+        self.assertEqual(movie.read_bytes(), saved)
+        self.assertEqual(outside.read_bytes(), outside_bytes)
+        self.assertEqual(reference.read_bytes(), reference_bytes)
+        self.assertIn(str(movie), self.state_paths())
+        self.assertEqual([item["id"] for item in action(action="delete", id=second["id"])["settings"]], [first["id"]])
+
+    def test_event_trimmer_prefix_can_cut_after_a_non_displayed_initial_keyframe(self):
+        """先頭からの削除で範囲内のキーフレームがなければ、次のキーフレームを使う。"""
+        if not shutil.which("ffmpeg") or not shutil.which("ffprobe"):
+            self.skipTest("ffmpeg・ffprobeがない環境")
+        event = explorer.event_trimmer
+        original = self.share_a / "original.mp4"
+        source = self.share_a / "source.mp4"
+        destination = self.share_a / ".event-trim-prefix.mp4"
+        subprocess.run(
+            ["ffmpeg", "-v", "error", "-f", "lavfi", "-i", "testsrc2=s=160x120:r=30:d=5",
+             "-c:v", "libx264", "-g", "30", "-sc_threshold", "0", str(original)],
+            check=True,
+        )
+        subprocess.run(
+            ["ffmpeg", "-v", "error", "-ss", "0.25", "-i", str(original), "-c", "copy", str(source)],
+            check=True,
+        )
+        source_bytes = source.read_bytes()
+
+        def run(command, *_progress):
+            """回帰テスト用のストリームコピーを実行する。"""
+            subprocess.run(command, check=True, capture_output=True)
+
+        before = event._stream_packets(source, "%+2")
+        self.assertIn("D", before[0]["flags"])
+        expected = next(packet for packet in before if "K" in packet["flags"] and "D" not in packet["flags"])
+        self.assertGreater(expected["pts"], 0)
+        with self.assertRaisesRegex(ValueError, "削除できるキーフレーム区間がありません"):
+            event.copy_edit(original, destination, 0.2, 0.4, run)
+        with patch.object(event, "_keyframes", return_value=[0]):
+            with self.assertRaisesRegex(ValueError, "カットできるキーフレームがありません"):
+                event.copy_edit(original, destination, 0, 0.4, run)
+        self.assertFalse(destination.exists())
+        event.copy_edit(source, destination, 0, 0.4, run)
+        self.assertEqual(event._stream_packets(destination, "%+#1")[0]["data_hash"], expected["data_hash"])
+        self.assertEqual(source.read_bytes(), source_bytes)
+        event.cleanup_edit(destination)
+
+    def test_event_trimmer_checks_each_track_against_its_own_length(self):
+        """尺の異なる音声を維持し、カット時刻と重なる分だけを取り除く。"""
+        if not shutil.which("ffmpeg") or not shutil.which("ffprobe"):
+            self.skipTest("ffmpeg・ffprobeがない環境")
+        event = explorer.event_trimmer
+        source = self.share_a / "two-tracks.mp4"
+        output = self.share_a / ".event-trim-tracks.mp4"
+        subprocess.run(
+            ["ffmpeg", "-v", "error", "-f", "lavfi", "-i", "testsrc2=s=160x120:r=30:d=5",
+             "-f", "lavfi", "-i", "sine=d=3", "-c:v", "libx264", "-g", "30", "-sc_threshold", "0",
+             "-c:a", "aac", str(source)],
+            check=True,
+        )
+
+        def run(command, *_progress):
+            """テスト用のファイルだけを再エンコードなしでコピーする。"""
+            subprocess.run(command, check=True, capture_output=True)
+
+        event.copy_edit(source, output, 0, 1.2, run)
+        durations = {track["codec_type"]: float(track["duration"]) for track in event.probe(output)["streams"]}
+        self.assertAlmostEqual(durations["video"], 4, delta=0.08)
+        self.assertAlmostEqual(durations["audio"], 2, delta=0.08)
+        event.cleanup_edit(output)
+
+    def test_event_trimmer_stop_preserves_current_video_and_indexes_previous_edit(self):
+        """停止前に確定した編集を再登録し、編集中の動画と一時データを安全に扱う。"""
+        if not shutil.which("ffmpeg") or not shutil.which("ffprobe"):
+            self.skipTest("ffmpeg・ffprobeがない環境")
+        first = self.share_a / "first.mp4"
+        second = self.share_a / "second.mp4"
+        subprocess.run(
+            ["ffmpeg", "-v", "error", "-f", "lavfi", "-i", "testsrc2=s=160x120:r=30:d=3",
+             "-c:v", "libx264", "-g", "30", "-sc_threshold", "0", str(first)],
+            check=True,
+        )
+        shutil.copy2(first, second)
+        original = second.read_bytes()
+        self.update_ledger()
+
+        def action(**body):
+            """本番APIと同じ方法で設定と実行状態を更新する。"""
+            return explorer.event_trimmer_action(self.roots, self.ledger_path, self.state_path, body)
+
+        def points(path, kind, content_id, embedder, extract_pages):
+            """見本と両方の動画が一致するよう固定ベクトルを返す。"""
+            return [FakePoint(id=content_id, vector=[1.0, 0.0], payload={"content_id": content_id})]
+
+        second_started = threading.Event()
+        run_ffmpeg = explorer._run_repair_ffmpeg
+
+        def wait_while_copying(command, *args, cancel=None):
+            """2本目のコピー中に停止要求を受け取るまで待機する。"""
+            if str(second) in command:
+                Path(command[-1].replace("%d", "0")).write_bytes(b"partial copy")
+                second_started.set()
+                if not cancel.wait(10):
+                    raise RuntimeError("テストの停止要求を受信できません")
+                return 1, "停止"
+            return run_ffmpeg(command, *args, cancel=cancel)
+
+        setting = action(action="save", reference="0/旅行/海/beach.jpg", scope="0",
+                         start=1, end=2)["settings"][0]
+        with patch.object(rag_indexer, "build_points", side_effect=points):
+            self.index()
+            with patch.object(explorer, "_run_repair_ffmpeg", side_effect=wait_while_copying):
+                job = action(action="run", id=setting["id"])["job"]
+                self.assertTrue(second_started.wait(10))
+                self.assertFalse(action(action="stop", jobId="previous-run")["job"]["stopRequested"])
+                self.assertTrue(action(action="stop", jobId=job["jobId"])["job"]["stopRequested"])
+                deadline = time.monotonic() + 10
+                while time.monotonic() < deadline:
+                    result = explorer.event_trimmer_status(self.roots, self.ledger_path)["job"]
+                    if not result["running"] and not explorer.event_trimmer.ACTIVE:
+                        break
+                    time.sleep(0.05)
+                else:
+                    self.fail("Eventトリマーが停止しません")
+
+        self.assertEqual((result["stage"], result["edited"], result["failed"], result["pending"]), ("stopped", 1, 0, []))
+        self.assertNotEqual(first.read_bytes(), original)
+        self.assertEqual(second.read_bytes(), original)
+        self.assertIn(str(first), self.state_paths())
+        self.assertEqual(list(explorer._event_work_directory(second).glob("*event-trim-*")), [])
+
+    def test_event_upload_automatically_prepares_each_reference_version(self):
+        """対象を選んだ実行で必要な見本だけを生成し、生成失敗時は検索しない。"""
+        event = explorer.event_trimmer
+
+        def upload(data, setting_id=None, scope=None):
+            """ブラウザーから送る見本をサーバー側の保存先に作る。"""
+            filename = event.store_reference(self.ledger_path, ".jpg", io.BytesIO(data), len(data))
+            body = {"action": "save", "id": setting_id, "scope": scope, "start": 1, "end": 2}
+            return explorer.event_trimmer_action(self.roots, self.ledger_path, self.state_path,
+                                                  body, upload=(filename, "画像.jpg"))["settings"][0]
+
+        def action(name, setting_id):
+            """保存済みの設定を別のリクエストから操作する。"""
+            return explorer.event_trimmer_action(self.roots, self.ledger_path, self.state_path,
+                                                 {"action": name, "id": setting_id})
+
+        def wait():
+            """別端末からの状態取得と同じように、保存済みの情報を読む。"""
+            deadline = time.monotonic() + 10
+            while time.monotonic() < deadline:
+                data = explorer.event_trimmer_status(self.roots, self.ledger_path)
+                if not data["job"]["running"] and not event.ACTIVE:
+                    return data
+                time.sleep(0.05)
+            self.fail("見本のエンベディングが完了しません")
+
+        first = upload(b"first image")
+        self.assertFalse(first["ready"])
+        with self.assertRaisesRegex(explorer.ExplorerError, "対象ディレクトリを指定"):
+            action("run", first["id"])
+        stored = event.reference_file(self.ledger_path, first["upload"])
+        self.assertEqual(stored.read_bytes(), b"first image")
+        explorer.event_trimmer_action(self.roots, self.ledger_path, self.state_path, {
+            "action": "save", "id": first["id"], "reference": "画像.jpg", "keepUpload": True,
+            "scope": "", "start": 1, "end": 2,
+        })
+
+        def make_vectors(reference, *_):
+            """自動生成中の工程と現在の見本を確認する。"""
+            job = explorer.event_trimmer_status(self.roots, self.ledger_path)["job"]
+            self.assertEqual((job["stage"], job["done"], job["total"]), ("reference_embedding", 0, 1))
+            return [[1.0, 0.0]] if reference.read_bytes() == b"first image" else [[0.0, 1.0]]
+
+        with patch.object(rag_search, "build_reference_vectors", side_effect=make_vectors) as build:
+            action("run", first["id"])
+            data = wait()
+            self.assertEqual(data["job"]["stage"], "done")
+            self.assertTrue(data["settings"][0]["ready"])
+            action("run", first["id"])
+            self.assertEqual(wait()["job"]["stage"], "done")
+            build.assert_called_once()
+
+            stored.write_bytes(b"changed in place")
+            action("run", first["id"])
+            self.assertEqual(wait()["job"]["stage"], "done")
+            self.assertEqual(build.call_count, 2)
+
+            second = upload(b"changed image", first["id"], scope="")
+            self.assertFalse(stored.exists())
+            self.assertFalse(second["ready"])
+            with patch.object(rag_search, "search_event_videos", wraps=rag_search.search_event_videos) as search:
+                action("run", second["id"])
+                self.assertEqual(wait()["job"]["stage"], "done")
+            self.assertEqual(search.call_args.args[0], [[0.0, 1.0]])
+            self.assertEqual(build.call_count, 3)
+
+        second = upload(b"invalid image", second["id"], scope="")
+        with patch.object(rag_search, "build_reference_vectors", side_effect=ValueError("読み込み失敗")), \
+                patch.object(rag_search, "search_event_videos") as search:
+            action("run", second["id"])
+            failed = wait()
+        search.assert_not_called()
+        self.assertEqual((failed["job"]["stage"], failed["job"]["edited"]), ("error", 0))
+        self.assertIn("見本のエンベディングに失敗しました", failed["job"]["error"])
+        action("delete", second["id"])
+        self.assertFalse(event.reference_file(self.ledger_path, second["upload"]).exists())
+
+    def test_old_event_setting_does_not_default_to_all_folders(self):
+        """対象が記録されていない旧設定は、再選択するまで実行しない。"""
+        event = explorer.event_trimmer
+        event.save(event.state_path(self.ledger_path), {
+            "settings": [{"id": "old", "reference": "0/旅行/海/beach.jpg", "threshold": 0.99, "start": 0, "end": 1}],
+            "job": None,
+        })
+        with self.assertRaisesRegex(explorer.ExplorerError, "対象ディレクトリを指定"):
+            explorer.event_trimmer_action(self.roots, self.ledger_path, self.state_path, {"action": "run", "id": "old"})
+
+    def test_event_trimmer_recovers_the_published_file_after_interruption(self):
+        """上書き直後に停止しても、元に戻したり再編集したりせず台帳と登録待ちを直す。"""
+        movie = self.share_a / "event.mp4"
+        movie.write_bytes(b"source video")
+        self.update_ledger()
+        temporary = self.share_a / ".thumb" / ".event-trim-test.mp4"
+        temporary.write_bytes(b"cut")
+        checkpoint = {
+            "path": "0/event.mp4", "source": explorer._event_file_stamp(movie.stat()),
+            "output": explorer._event_file_stamp(temporary.stat()), "temporary": temporary.name,
+        }
+        path = explorer.event_trimmer.state_path(self.ledger_path)
+        explorer.event_trimmer.save(path, {"settings": [], "job": {"running": True, "checkpoint": checkpoint, "pending": []}})
+        temporary.replace(movie)
+        with patch.object(ledger, "probe_video", return_value={"duration": 3.0}):
+            job = explorer.event_trimmer_status(self.roots, self.ledger_path)["job"]
+        self.assertEqual((job["running"], job["stage"], job["pending"], job["checkpoint"]),
+                         (False, "error", ["0/event.mp4"], None))
+        self.assertEqual(movie.read_bytes(), b"cut")
+        self.assertEqual(self.connection.execute("SELECT size FROM files WHERE path = ?", (str(movie),)).fetchone(), (3,))
+        self.assertEqual(self.connection.execute("SELECT path FROM rag_pending").fetchall(), [(str(movie),)])
 
     def test_content_search_groups_by_file_and_scope(self):
         """内容検索はファイル単位にまとめ、範囲外と台帳にないファイルを除く。"""

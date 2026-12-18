@@ -1,6 +1,7 @@
 """共有フォルダーファイルマネージャーの台帳からの一覧・削除・コピー・リネームと保護を確認する。"""
 
 import io
+import math
 import os
 import shutil
 import subprocess
@@ -588,6 +589,90 @@ class ExplorerTests(unittest.TestCase):
         self.assertAlmostEqual(duration, 3.0, delta=0.5)
         self.assertEqual(list((self.share_a / ".thumb").glob(".repair-*")), [])
 
+    def test_repair_repeated_frame_timing(self):
+        """周期的・不規則な時刻の乱れを補正し、単発の停滞や検証失敗時は元の動画を保つ。"""
+        if not shutil.which("ffmpeg") or not shutil.which("ffprobe"):
+            self.skipTest("ffmpeg・ffprobeがない環境")
+        source = self.share_a / "uneven.mp4"
+        irregular = self.share_a / "one-pause.mp4"
+        batch = self.share_a / "batch.mp4"
+        # 60コマごとに4コマずらし、約100msの停止とその後の追いつきを再現する。
+        offset = "max(0,7500-1500*mod(N,60))*between(mod(N,60),1,4)"
+        # 不規則な位置で約133ms止まり、その後の短い間隔で追いつくパターンも作る。
+        staggered = "+".join(
+            f"max(0,9000-2250*(N-{start}))*between(N,{start},{start + 3})"
+            for start in (12, 43, 92, 126, 178, 212)
+        )
+        for path, shift in ((source, offset), (irregular, f"{offset}*lt(N,60)"), (batch, staggered)):
+            subprocess.run(
+                ["ffmpeg", "-loglevel", "error", "-y", "-f", "lavfi", "-i", "testsrc=size=160x120:rate=30:duration=8",
+                 "-f", "lavfi", "-i", "sine=duration=8",
+                 "-vf", f"settb=1/90000,setpts='PTS+{shift}'",
+                 "-enc_time_base", "1:90000", "-fps_mode", "passthrough", "-c:v", "libx264", "-pix_fmt", "yuv420p",
+                 "-c:a", "aac", str(path)],
+                check=True,
+            )
+        ledger.update_ledger(self.connection, self.roots, probe=lambda path: {}, progress=lambda text: None)
+        original = source.read_bytes()
+        self.assertEqual(explorer.video_repair_info(self.roots, "0/uneven.mp4")["kind"], "retime")
+        self.assertEqual(explorer.video_repair_info(self.roots, "0/batch.mp4")["kind"], "retime")
+        self.assertFalse(explorer.video_repairable(self.roots, "0/one-pause.mp4"))
+        with patch.object(explorer, "_valid_frame_timing_output", return_value=False):
+            with self.assertRaisesRegex(explorer.ExplorerError, "検証に失敗"):
+                explorer.repair_video(self.roots, self.connection, "0/uneven.mp4")
+        self.assertEqual(source.read_bytes(), original)
+        self.assertEqual(list((self.share_a / ".thumb").glob(".repair-*")), [])
+        timing = explorer._repair_plan(source)[3]
+        self.assertEqual((timing.rate, timing.frame_count), (30, 240))
+        explorer.repair_video(self.roots, self.connection, "0/uneven.mp4")
+        self.assertTrue(explorer._valid_frame_timing_output(source, timing))
+        self.assertFalse(explorer.video_repairable(self.roots, "0/uneven.mp4"))
+        state = explorer.run_repair_batch(self.roots, self.ledger_path, ["0/batch.mp4", "0/one-pause.mp4"])
+        self.assertEqual((state["repaired"], state["skipped"], state["failed"]), (1, 1, 0))
+        self.assertTrue(explorer._valid_frame_timing_output(batch, timing))
+
+    def test_repair_cfr_motion_preserves_boundary_frames(self):
+        """3コマ周期の動きだけを補間し、コマ数・音声・両端の映像を保つ。"""
+        if not shutil.which("ffmpeg") or not shutil.which("ffprobe"):
+            self.skipTest("ffmpeg・ffprobeがない環境")
+        target = self.share_a / "motion.mp4"
+        normal = self.share_a / "normal.mp4"
+        frame_count = 240
+        # 30fpsのまま、一方の動画は3間隔に1回だけ移動量を小さくする。
+        for path, offsets in ((target, (0, 0.65, 1.825)), (normal, (0, 1, 2))):
+            frames = bytearray()
+            for index in range(frame_count):
+                position = index // 3 * 3 + offsets[index % 3]
+                row = bytes(round(128 + 100 * math.sin((x - position) / 3)) for x in range(160))
+                frames.extend(row * 120)
+            subprocess.run(
+                ["ffmpeg", "-v", "error", "-f", "rawvideo", "-pixel_format", "gray", "-video_size", "160x120",
+                 "-framerate", "30", "-i", "-", "-f", "lavfi", "-i", "sine=duration=8",
+                 "-c:v", "libx264", "-crf", "0", "-pix_fmt", "yuv420p", "-c:a", "aac", str(path)],
+                input=frames, check=True,
+            )
+
+        def endpoints(path):
+            """無劣化エンコードで、元の最初と最後のコマが選ばれたことを比べる。"""
+            result = subprocess.check_output(
+                ["ffmpeg", "-v", "error", "-i", str(path), "-an",
+                 "-vf", f"select='eq(n,0)+eq(n,{frame_count - 1})'", "-fps_mode", "passthrough", "-f", "framemd5", "-"],
+                text=True,
+            )
+            return [line.split(",")[-1].strip() for line in result.splitlines() if not line.startswith("#")]
+
+        before = endpoints(target)
+        self.assertEqual(len(before), 2)
+        self.assertFalse(explorer.video_repairable(self.roots, "0/motion.mp4"))
+        self.assertFalse(explorer.video_repair_info(self.roots, "0/normal.mp4", motion=True)["repairable"])
+        kind, _, _, timing = explorer._repair_plan(target, motion=True)
+        self.assertEqual((kind, timing.frame_count), ("motion", frame_count))
+        with patch.object(explorer, "REPAIR_TRANSCODE_CRF", "0"):
+            explorer.repair_video(self.roots, self.connection, "0/motion.mp4", expected_kind="motion")
+        self.assertTrue(explorer._valid_frame_timing_output(target, timing))
+        self.assertEqual(endpoints(target), before)
+        self.assertFalse(explorer.video_repair_info(self.roots, "0/motion.mp4", motion=True)["repairable"])
+
     def test_repair_batch(self):
         """一括修復はフォルダー配下の直せる動画（MPEG-TS・ブラウザ非対応の映像）だけ直し、問題のない動画・動画以外はスキップする。"""
         if not shutil.which("ffmpeg"):
@@ -839,6 +924,73 @@ class ExplorerTests(unittest.TestCase):
         self.assertEqual(paths["0/sub/deep/clip.mp4"]["location"], "0/sub/deep")
         self.assertEqual(paths["0/memo.txt"]["star_level"], 0)
         self.assertFalse(any(entry["is_dir"] for entry in data["entries"]))
+        scoped = explorer.list_all_files(self.roots, self.connection, {}, "0/sub")
+        self.assertEqual({entry["path"] for entry in scoped["entries"]}, {"0/sub/photo.jpg", "0/sub/deep/clip.mp4"})
+        self.assertEqual(explorer.list_all_files(self.roots, self.connection, {}, "1")["entries"], [])
+
+    def test_tags_preserve_legacy_marks_and_filter_by_every_selected_tag(self):
+        """旧タグを引き継ぎ、複数タグ・外観・パス変更を同じ保存データに反映する。"""
+        self.prepare_stars()
+        file = "0/memo.txt"
+        clip = "0/sub/deep/clip.mp4"
+        storage = explorer.tag_store
+        explorer.update_star(self.roots, self.connection, self.stars_path, "set", file, explorer.SEARCH_KEY_LEVEL)
+
+        def edit(**body):
+            """ファイルマネージャーのタグ操作を呼び出す。"""
+            return explorer.tag_action(self.roots, self.connection, self.stars_path, body)
+
+        before = explorer.tag_view(self.roots, None, storage.load(self.stars_path), [])
+        self.assertEqual(before["assignments"][clip], ["legacy-0"])
+        self.assertEqual(before["assignments"][file], ["legacy-11"])
+        created = edit(action="create", path=file, name="試しタグ", color="#abcdef", pattern="zebra")
+        tag_id = created["assignments"][file][-1]
+        self.assertIn("legacy-11", created["assignments"][file])
+        edit(action="assign", path=clip, id=tag_id, checked=True)
+        edit(action="assign", path=clip, id="legacy-1", checked=True)
+        edit(action="style", id=tag_id, color="#fedcba", pattern="rainbow")
+        stored = storage.load(self.stars_path)
+        self.assertEqual((stored["tags"][tag_id]["color"], stored["tags"][tag_id]["pattern"]), ("#fedcba", "rainbow"))
+        selected = explorer.tag_view(self.roots, self.connection, stored, ["legacy-1", tag_id])
+        self.assertEqual([entry["path"] for entry in selected["entries"]], [clip])
+        scoped = explorer.tag_view(self.roots, self.connection, stored, [tag_id], "0/sub")
+        self.assertEqual([entry["path"] for entry in scoped["entries"]], [clip])
+        across_roots = explorer.tag_view(self.roots, self.connection, stored, [tag_id])
+        self.assertEqual({entry["path"] for entry in across_roots["entries"]}, {file, clip})
+        self.assertEqual(explorer.starred_paths(stored["stars"])[str(self.share_a / "memo.txt")], explorer.SEARCH_KEY_LEVEL)
+        self.assertEqual(explorer.list_stars(self.roots, self.connection, stored["stars"], 0)["entries"][0]["path"], clip)
+        with self.assertRaises(explorer.ExplorerError):
+            edit(action="create", path=clip, name="試しタグ", pattern="solid")
+        renamed = explorer.rename_entry(self.roots, self.connection, file, "renamed.txt", self.stars_path)
+        current = explorer.tag_view(self.roots, None, storage.load(self.stars_path), [])
+        self.assertEqual(current["assignments"][renamed], ["legacy-11", tag_id])
+        self.assertNotIn(file, current["assignments"])
+        edit(action="assign", path=renamed, id="legacy-11", checked=False)
+        self.assertEqual(explorer.tag_view(self.roots, None, storage.load(self.stars_path), [])["assignments"][renamed], [tag_id])
+
+    def test_bulk_tags_update_selected_files_together(self):
+        """付与・新規作成・解除を複数ファイルに反映し、不正な対象が混ざれば保存しない。"""
+        self.prepare_stars()
+        memo = "0/memo.txt"
+        clip = "0/sub/deep/clip.mp4"
+
+        def edit(**body):
+            """選択したファイルへのタグ操作を呼び出す。"""
+            return explorer.tag_action(self.roots, self.connection, self.stars_path, body)
+
+        assigned = edit(action="assign", paths=[memo, clip, clip], id="legacy-1", checked=True)["assignments"]
+        self.assertEqual(assigned[memo], ["legacy-1"])
+        self.assertEqual(assigned[clip], ["legacy-0", "legacy-1"])
+        snapshot = self.stars_path.read_bytes()
+        with self.assertRaises(explorer.ExplorerError):
+            edit(action="create", paths=[memo, "0/sub"], name="保存しないタグ")
+        self.assertEqual(self.stars_path.read_bytes(), snapshot)
+        assigned = edit(action="create", paths=[memo, clip], name="まとめて登録")["assignments"]
+        new_tag = assigned[memo][-1]
+        self.assertIn(new_tag, assigned[clip])
+        assigned = edit(action="assign", paths=[memo, clip], id="legacy-1", checked=False)["assignments"]
+        self.assertEqual(assigned[memo], [new_tag])
+        self.assertEqual(assigned[clip], ["legacy-0", new_tag])
 
     def test_locate_path_formats(self):
         """パス入力は共有フォルダー名から・Linuxの実パス・UNCを受け付け、前後の引用符と空白を除く。"""
@@ -1342,6 +1494,81 @@ class ExplorerTests(unittest.TestCase):
         with self.assertRaises(explorer.ExplorerError):
             explorer.start_sync([self.share_a, self.share_a / "missing"], self.ledger_path)
         self.assertFalse(explorer.sync_state()["running"])
+
+    def test_sync_reports_counts_only_for_known_stages(self):
+        """フォルダー探索は総数未確定、一覧確定後は実数を同期状態に出す。"""
+        received = []
+        ledger.update_ledger(
+            self.connection, [self.share_a], full=True, probe=lambda path: {}, progress=lambda text: None,
+            report_progress=lambda folder, stage, done, total: received.append((folder, stage, done, total)),
+        )
+        self.assertIn((self.share_a, "scan", 0, None), received)
+        file_states = [(done, total) for _, stage, done, total in received if stage == "files"]
+        self.assertGreater(file_states[0][1], 0)
+        self.assertEqual(file_states[0][0], 0)
+        self.assertEqual(file_states[-1], (file_states[0][1], file_states[0][1]))
+        self.assertIn((self.share_a, "ledger", 0, None), received)
+
+    def test_shared_group_result_survives_reopening_and_rejects_unknown_id(self):
+        """共有結果は保存され、別の結果IDや不正なパスへの読み替えを行わない。"""
+        directory = self.ledger_path.parent / "similar-group-shares"
+        snapshot = {
+            "groups": [[{"path": "0/旅行.jpg", "size": 12, "mtime": 1},
+                        {"path": "1/旅行.jpg", "size": 12, "mtime": 2}]],
+            "processed": [],
+            "originHash": "#0",
+            "folderPath": "0",
+            "description": "旅行",
+        }
+        result_id = explorer.save_shared_group_result(directory, snapshot)
+        self.assertEqual(explorer.save_shared_group_result(directory, snapshot), result_id)
+        self.assertEqual(explorer.load_shared_group_result(directory, result_id), snapshot)
+        for invalid_id, status in (("0" * 64, 404), ("../ledger.sqlite3", 400)):
+            with self.assertRaises(explorer.ExplorerError) as error:
+                explorer.load_shared_group_result(directory, invalid_id)
+            self.assertEqual(error.exception.status, status)
+
+    def test_shared_search_result_restores_tabs_and_filters_replaced_files(self):
+        """台帳の情報だけで検索タブと結果を復元し、同期で差し替えが分かった行を除く。"""
+        directory = self.ledger_path.parent / "search-result-shares"
+        folder = explorer.search_names(self.roots, self.connection, "sub", "0", {})["entries"][0]
+        file = explorer.search_names(self.roots, self.connection, "memo", "0", {})["entries"][0]
+        snapshot = {
+            "mode": "search", "tab": "content", "contentStatus": "done", "originFolder": "0",
+            "nameTruncated": False, "sorted": True, "sort": {"key": "mtime", "direction": "desc"},
+            "nameEntries": [folder, file], "contentEntries": [{**file, "match": "content", "score": 0.86}],
+        }
+        result_id = explorer.save_shared_search_result(directory, snapshot)
+        (self.share_a / "memo.txt").write_text("replacement", encoding="utf-8")
+        with patch.object(explorer, "resolve_entry", side_effect=AssertionError("共有フォルダーへのアクセス")):
+            self.assertEqual(explorer.load_shared_search_result(
+                directory, result_id, self.roots, self.ledger_path,
+            ), snapshot)
+        ledger.update_ledger(self.connection, self.roots, full=True, probe=lambda path: {}, progress=lambda text: None)
+        with patch.object(explorer, "resolve_entry", side_effect=AssertionError("共有フォルダーへのアクセス")):
+            updated = explorer.load_shared_search_result(directory, result_id, self.roots, self.ledger_path)
+        self.assertEqual(updated, {**snapshot, "nameEntries": [folder], "contentEntries": []})
+
+    def test_shared_group_view_restores_legacy_rows_and_keeps_operations(self):
+        """旧形式の共有結果を台帳から表示し、移動・削除の状態を同じURLで復元する。"""
+        directory = self.ledger_path.parent / "similar-group-shares"
+        paths = ["0/memo.txt", "0/sub/photo.jpg", "0/sub/deep/clip.mp4"]
+        rows = explorer.similar_group_entries(self.roots, self.connection, paths, {})["entries"]
+        snapshot = {
+            "groups": [[{key: row[key] for key in ("path", "size", "mtime")} for row in rows]],
+            "processed": [], "originHash": "#0", "folderPath": "0", "description": "検証",
+        }
+        result_id = explorer.save_shared_group_result(directory, snapshot)
+        with patch.object(explorer, "resolve_entry", side_effect=AssertionError("共有フォルダーへのアクセス")):
+            result = explorer.load_shared_group_view(directory, result_id, self.roots, self.ledger_path, {})
+            self.assertEqual(result["entries"], rows)
+            for path, status in zip(paths, ("削除済み", "移動済み")):
+                explorer.save_shared_group_operations(directory, result_id, [{"path": path, "operationStatus": status}])
+            result = explorer.load_shared_group_view(directory, result_id, self.roots, self.ledger_path, {})
+        self.assertEqual(result["entries"], rows[2:])
+        self.assertEqual([(row["path"], row["operationStatus"]) for row in result["processed"]],
+                         [(paths[0], "削除済み"), (paths[1], "移動済み")])
+        self.assertEqual(explorer.load_shared_group_result(directory, result_id), snapshot)
 
 
 if __name__ == "__main__":

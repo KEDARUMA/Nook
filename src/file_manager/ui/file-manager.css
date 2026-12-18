@@ -19,9 +19,6 @@
   --selected: #d3e3fd;
   --accent: #1a5fd0;
   --danger: #c62828;
-  --star: #e6a700;
-  --star-off: #a8b0ba;
-  --star-bg: #fff6d6;
   --folder: #f2b200;
   --muted: #5c6673;
   --dest: #2e7d32;
@@ -49,8 +46,6 @@
   --selected: #2c4266;
   --accent: #4f8cf0;
   --danger: #ef5350;
-  --star-off: #6b7480;
-  --star-bg: #3d3420;
   --muted: #9aa3ae;
   --dest: #66bb6a;
   --dest-bg: #1f3a24;
@@ -77,8 +72,6 @@
     --selected: #2c4266;
     --accent: #4f8cf0;
     --danger: #ef5350;
-    --star-off: #6b7480;
-    --star-bg: #3d3420;
     --muted: #9aa3ae;
     --dest: #66bb6a;
     --dest-bg: #1f3a24;
@@ -113,6 +106,21 @@ body {
   min-width: 320px;
   background: var(--bg);
   -webkit-text-size-adjust: 100%;
+}
+
+/* ダイアログの内側だけでスクロールし、背景の慣性・引っ張りを止める。 */
+html:has(dialog[open]) {
+  overflow: hidden;
+  overscroll-behavior: none;
+  scrollbar-gutter: stable;
+}
+
+dialog[open] {
+  overscroll-behavior: contain;
+}
+
+dialog::backdrop {
+  touch-action: none;
 }
 
 /* 上部メニューとパンくずは常に上に固定する。 */
@@ -165,11 +173,6 @@ body {
 .tool-button:disabled {
   opacity: 0.45;
   cursor: default;
-}
-
-.star-list-button[aria-pressed="true"] {
-  border-color: var(--star);
-  background: var(--star-bg);
 }
 
 .danger {
@@ -273,11 +276,6 @@ body {
   --sort-icon: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 -960 960 960'%3E%3Cpath d='M464-376 306-533q-2-2-3.5-4.76-1.5-2.77-1.5-5.92 0-6.32 4.13-10.82 4.12-4.5 10.87-4.5h328q6.75 0 10.88 4.64 4.12 4.63 4.12 10.81 0 1.55-5 10.55L496-376q-3 3-7.06 5t-8.94 2q-4.87 0-8.94-2-4.06-2-7.06-5Z'/%3E%3C/svg%3E");
 }
 
-.col-star {
-  width: 40px;
-  text-align: center !important;
-}
-
 .col-check {
   width: 36px;
 }
@@ -323,7 +321,6 @@ body {
   opacity: 0.45;
 }
 
-.file-table td.col-star,
 .file-table td.col-check,
 .file-table td.col-menu {
   padding: 0;
@@ -541,7 +538,6 @@ body:not(.view-grid) .file-table td.thumb-detail-cell {
   display: none;
 }
 
-.star-button,
 .menu-button {
   width: 36px;
   height: 36px;
@@ -553,15 +549,6 @@ body:not(.view-grid) .file-table td.thumb-detail-cell {
   cursor: pointer;
 }
 
-.star-button {
-  color: var(--star-off);
-}
-
-.star-button[aria-pressed="true"] {
-  color: var(--star);
-}
-
-.star-button:hover,
 .menu-button:hover {
   background: var(--hover-strong);
 }
@@ -670,7 +657,6 @@ body:not(.view-grid) .file-table td.thumb-detail-cell {
     display: none;
   }
 
-  .col-star,
   .col-check {
     width: 44px;
   }
@@ -690,7 +676,6 @@ body:not(.view-grid) .file-table td.thumb-detail-cell {
     height: 22px;
   }
 
-  .star-button,
   .menu-button {
     width: 44px;
     height: 44px;
@@ -785,16 +770,11 @@ body.view-list .col-kind {
   width: 36px;
 }
 
-/* □の左右を同じ幅（約9px）にそろえる: ★列24px（★の右3px）＋□列の左6px、□列の右6px＋名前の左3px。 */
-.col-star {
-  width: 24px;
-}
-
+/* 選択チェックの列幅をそろえる。 */
 .col-check {
   width: 34px;
 }
 
-.file-table th.col-star,
 .file-table th.col-check {
   padding: 0;
 }
@@ -804,12 +784,6 @@ body.view-list .col-kind {
   height: 22px;
   margin: 0;
   vertical-align: middle;
-}
-
-.star-button {
-  width: 24px;
-  height: 40px;
-  padding: 0;
 }
 
 .menu-button {
@@ -838,6 +812,13 @@ body.view-list .col-kind {
 .spinner-backdrop {
   position: fixed;
   inset: 0;
+  width: 100%;
+  height: 100%;
+  max-width: none;
+  max-height: none;
+  margin: 0;
+  padding: 0;
+  border: 0;
   z-index: 40;
   display: flex;
   flex-direction: column;
@@ -845,10 +826,30 @@ body.view-list .col-kind {
   align-items: center;
   justify-content: center;
   background: rgba(0, 0, 0, 0.15);
+  touch-action: none;
 }
 
-.spinner-backdrop[hidden] {
+.spinner-backdrop:not([open]) {
   display: none;
+}
+
+.spinner-backdrop::backdrop {
+  background: transparent;
+}
+
+.spinner-status {
+  max-width: min(90vw, 36rem);
+  padding: 6px 12px;
+  border-radius: 8px;
+  background: var(--surface);
+  color: var(--text);
+  text-align: center;
+}
+
+@media (hover: none) {
+  .spinner-status:not(.is-visible) {
+    opacity: 0;
+  }
 }
 
 .spinner-cancel {
@@ -868,6 +869,18 @@ body.view-list .col-kind {
 .spinner {
   width: 44px;
   height: 44px;
+  padding: 0;
+  border: 0;
+  background: transparent;
+  cursor: pointer;
+}
+
+.spinner::before {
+  content: "";
+  display: block;
+  box-sizing: border-box;
+  width: 100%;
+  height: 100%;
   border: 4px solid rgba(255, 255, 255, 0.6);
   border-top-color: var(--accent);
   border-radius: 50%;
@@ -888,6 +901,10 @@ body.pull-active .sidebar {
   transform: translateY(var(--pull-offset, 0px));
 }
 
+html:has(dialog[open]) body.pull-active :is(.top-bar, .explorer, .sidebar) {
+  transform: none;
+}
+
 body.pull-returning .top-bar,
 body.pull-returning .explorer,
 body.pull-returning .sidebar {
@@ -905,6 +922,8 @@ body.pull-returning .sidebar {
   width: 54px;
   height: 54px;
   margin-left: -27px;
+  padding: 0;
+  border: 0;
   border-radius: 50%;
   /* テーマに関係なく濃いグレーの丸に白い矢印（ダークの--surfaceと同じ色） */
   background: #202329;
@@ -926,6 +945,24 @@ body.pull-returning .sidebar {
 
 .pull-refresh.is-loading .overlay-icon {
   animation: spin 0.8s linear infinite;
+}
+
+.pull-refresh.is-loading {
+  pointer-events: auto;
+}
+
+.pull-refresh-status {
+  display: none;
+}
+
+.pull-refresh.is-loading .pull-refresh-status.is-visible {
+  position: absolute;
+  top: 100%;
+  display: block;
+  padding: 2px 8px;
+  border-radius: 4px;
+  background: #202329;
+  white-space: nowrap;
 }
 
 /* 1/4まで引くと丸の縁を白い線が一周する（0.6秒、JSのPULL_REFRESH_CHARGE_MSと同じ）。一周し終えてから離すと更新。 */
@@ -1176,19 +1213,245 @@ body.dragging {
   gap: 8px;
 }
 
-/* 同期中のスピナー（ツールバー内の小さな回転表示。操作は止めない）。 */
-.sync-spinner {
+/* スピナーのボタン本体は回転させず、タップ位置と進捗の位置を固定する。 */
+.toolbar-spinner {
+  display: flex;
+}
+
+.toolbar-spinner[hidden] {
+  display: none;
+}
+
+.sync-spinner,
+.dialog .sync-spinner {
+  display: grid;
+  place-items: center;
+  width: 22px;
+  min-height: 22px;
+  padding: 0;
+  flex: none;
+  border: 0;
+  background: transparent;
+  cursor: pointer;
+}
+
+.sync-spinner::before {
+  content: "";
+  box-sizing: border-box;
   width: 18px;
   height: 18px;
-  flex: none;
   border: 3px solid rgba(127, 127, 127, 0.35);
   border-top-color: var(--accent);
   border-radius: 50%;
   animation: spin 0.8s linear infinite;
 }
 
-.sync-spinner[hidden] {
+.sync-spinner[hidden],
+.dialog .sync-spinner[hidden] {
   display: none;
+}
+
+.spinner-hint {
+  position: absolute;
+  z-index: 21;
+  top: calc(100% + 4px);
+  right: 0;
+  display: none;
+  width: max-content;
+  max-width: min(24rem, calc(100vw - 32px));
+  padding: 6px 10px;
+  border: 1px solid var(--line);
+  border-radius: 6px;
+  background: var(--surface);
+  color: var(--text);
+  overflow-wrap: anywhere;
+  pointer-events: none;
+}
+
+.spinner-hint.is-visible {
+  display: block;
+}
+
+@media (hover: hover) {
+  .sync-spinner:is(:hover, :focus-visible) + .spinner-hint:not(:empty) {
+    display: block;
+  }
+}
+
+.event-trimmer-dialog {
+  width: min(670px, calc(100vw - 24px));
+  max-height: calc(100dvh - 24px);
+  overflow: auto;
+}
+
+.event-trimmer-form {
+  display: grid;
+  grid-template-columns: minmax(0, 10rem) minmax(0, 1fr);
+  gap: 12px 28px;
+  margin-top: 12px;
+  padding: 12px;
+  border: 1px solid var(--line);
+  border-radius: 8px;
+  background: var(--surface-sub);
+}
+
+.event-trimmer-form label {
+  display: grid;
+  min-width: 0;
+  gap: 4px;
+}
+
+.event-trimmer-form label input {
+  width: 100%;
+  min-width: 0;
+}
+
+.event-trimmer-range {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 8px;
+  max-width: 20rem;
+}
+
+.event-trimmer-reference,
+.event-trimmer-form .dialog-actions {
+  grid-column: 1 / -1;
+}
+
+.event-trimmer-reference {
+  display: grid;
+  gap: 6px;
+  justify-items: start;
+}
+
+.event-trimmer-reference label {
+  grid-column: 1 / -1;
+  justify-self: stretch;
+}
+
+.event-trimmer-folder {
+  display: flex;
+  min-width: 0;
+  align-items: center;
+  gap: 8px;
+}
+
+.event-trimmer-folder button {
+  flex: none;
+}
+
+.event-trimmer-folder span {
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+
+@media (pointer: fine) and (min-width: 641px) {
+  .event-trimmer-reference {
+    grid-template-columns: max-content minmax(0, 1fr);
+    align-items: center;
+  }
+
+  #event-trimmer-pick {
+    grid-area: 2 / 1;
+  }
+
+  .event-trimmer-folder {
+    grid-area: 2 / 2;
+  }
+}
+
+@media (max-width: 520px) {
+  .event-trimmer-form {
+    grid-template-columns: minmax(0, 1fr);
+  }
+
+  .event-trimmer-threshold {
+    max-width: 10rem;
+  }
+}
+
+.event-trimmer-dialog.is-file-over {
+  outline: 2px solid var(--accent);
+}
+
+.event-trimmer-progress {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  margin-top: 12px;
+  overflow-wrap: anywhere;
+}
+
+.event-trimmer-progress:not(:has(.sync-spinner:not([hidden]), #event-trimmer-status:not(:empty))),
+.event-trimmer-spinner:has(.sync-spinner[hidden]) {
+  display: none;
+}
+
+.event-trimmer-spinner {
+  position: relative;
+}
+
+.event-trimmer-spinner .spinner-hint {
+  inset: auto auto calc(100% + 4px) 0;
+}
+
+.event-trimmer-list {
+  padding-left: 0;
+  list-style: none;
+  overflow-wrap: anywhere;
+}
+
+.event-trimmer-settings {
+  max-height: min(15rem, 30vh);
+  max-height: min(15rem, 30dvh);
+  margin: 12px 0 0;
+  overflow: auto;
+  overscroll-behavior: contain;
+  border: 1px solid var(--line);
+  border-radius: 6px;
+}
+
+.event-trimmer-settings table {
+  width: 100%;
+  min-width: 35rem;
+  border-spacing: 0;
+}
+
+.event-trimmer-settings th,
+.event-trimmer-settings td {
+  padding: 6px 8px;
+  text-align: left;
+  vertical-align: middle;
+  overflow-wrap: anywhere;
+}
+
+.event-trimmer-settings tr > :not(:last-child) {
+  border-right: 1px solid var(--line);
+}
+
+.event-trimmer-settings th,
+.event-trimmer-settings tbody tr:not(:last-child) td {
+  border-bottom: 1px solid var(--line);
+}
+
+.event-trimmer-settings th {
+  position: sticky;
+  top: 0;
+  background: var(--surface-sub);
+}
+
+.event-trimmer-settings td:nth-child(3),
+.event-trimmer-settings td:nth-child(4),
+.event-trimmer-settings td:last-child {
+  white-space: nowrap;
+}
+
+.event-trimmer-settings button {
+  padding-inline: 8px;
+}
+
+.event-trimmer-settings button + button {
+  margin-inline-start: 4px;
 }
 
 /* ⋮のプルダウンメニュー: ⋮の右下に縦一列で出す。 */
@@ -1230,18 +1493,34 @@ body.dragging {
   cursor: default;
 }
 
-@media (pointer: coarse) {
-  .tool-menu-item {
-    padding: 14px 20px;
-    font-size: 1.05rem;
+@media (pointer: fine) {
+  /* PCの⋮メニューは、最も長い項目が1行に収まる幅で表示する。 */
+  .tool-menu {
+    width: max-content;
+  }
+
+  .tool-menu > .tool-menu-item {
+    white-space: nowrap;
   }
 }
 
-/* スマホの縦持ちは上部メニューに余裕がないので⋮とそのメニューを出さない。 */
-@media (pointer: coarse) and (orientation: portrait) {
-  #tool-menu-button,
+@media (pointer: coarse) {
+  /* ホームインジケータの手前までに収め、長いメニューは中だけスクロールする。 */
   .tool-menu {
-    display: none;
+    --tool-menu-insets: calc(30px + var(--top-bar-offset, 0px) + env(safe-area-inset-top, 0px) + env(safe-area-inset-bottom, 0px) + 4px);
+    max-height: calc(100vh - var(--tool-menu-insets));
+    max-height: calc(100dvh - var(--tool-menu-insets));
+    overflow-y: auto;
+    overscroll-behavior-y: contain;
+  }
+
+  .tool-menu > .tool-menu-item {
+    flex: none;
+  }
+
+  .tool-menu-item {
+    padding: 14px 20px;
+    font-size: 1.05rem;
   }
 }
 
@@ -1269,13 +1548,35 @@ body.dragging {
 }
 
 /* ★一覧の表示中は黄色（上の線だけの色より優先する）。 */
-.toolbar .star-toggle[aria-pressed="true"] {
-  color: var(--star);
+.tag-toggle[aria-pressed="true"] {
+  color: var(--accent);
 }
 
 /* 上部メニューは折り返さず1行に収める。 */
 .toolbar {
   flex-wrap: nowrap;
+}
+
+/* 縦持ちはゴミ箱まわりとボタン間の余白を詰め、⋮まで1行に収める。 */
+@media (pointer: coarse) and (orientation: portrait) {
+  .toolbar,
+  .toolbar-center,
+  .toolbar-end {
+    gap: 2px;
+  }
+
+  .toolbar-center,
+  .toolbar-center .icon-tool {
+    min-width: 0;
+  }
+
+  .toolbar-center .overlay-icon {
+    max-width: 100%;
+  }
+
+  .toolbar-center #delete-button {
+    margin-left: 0;
+  }
 }
 
 /* 更新日時は日付と時刻を2段にして列幅を縮め、名前の列を広げる。 */
@@ -1305,6 +1606,7 @@ body.view-grid .file-table thead th.col-name {
 }
 
 body.view-grid .file-table th.col-kind,
+body.view-grid .file-table th.col-tags,
 body.view-grid .file-table th.col-thumb,
 body.view-grid .file-table th.col-menu {
   display: none;
@@ -1324,8 +1626,9 @@ body.view-grid3 .file-table tbody {
 body.view-grid .file-table tbody tr {
   position: relative;
   display: block;
+  --grid-menu-size: 32px;
   border-radius: 4px;
-  /* 角に寄せた☆・□の半透明の下地は、マスの端で切る。 */
+  /* 角に寄せた□の半透明の下地は、マスの端で切る。 */
   overflow: hidden;
 }
 
@@ -1349,7 +1652,7 @@ body.view-grid .file-table tbody .similar-group-gap {
   white-space: nowrap;
 }
 
-/* マスにはサムネイルと、重ねる☆（左上）・□（右上）だけを出す。 */
+/* マスにはサムネイルと、重ねるタグ（左上）・□（右上）を出す。 */
 body.view-grid .file-table tbody td {
   display: none;
   padding: 0;
@@ -1362,14 +1665,14 @@ body.view-grid .file-table td.col-thumb {
   width: auto;
 }
 
-/* サムネイルの右下に重ねる、拡張子別の小さな種類アイコン（グリッドだけ）。 */
+/* グリッドでは拡張子別の種類アイコンを右下のメニューの左に重ねる。 */
 .thumb-badge {
   display: none;
 }
 
 body.view-grid .thumb-badge {
   position: absolute;
-  right: 2px;
+  right: calc(var(--grid-menu-size) + 2px);
   bottom: 2px;
   display: block;
   width: 30px;
@@ -1387,20 +1690,15 @@ body.view-grid .thumb {
   border-radius: 4px;
 }
 
-body.view-grid .file-table td.col-star,
 body.view-grid .file-table td.col-check {
   position: absolute;
   /* 表示領域を稼ぐため、記号がマスの角に付くまで寄せる（下地ははみ出して切れる）。 */
   top: -6px;
-  z-index: 1;
+  z-index: 2;
   display: block;
   width: auto;
   /* 下地・記号・押せる範囲・角からの位置をまとめて0.75倍にする。 */
   zoom: 0.75;
-}
-
-body.view-grid .file-table td.col-star {
-  left: -6px;
 }
 
 body.view-grid .file-table td.col-check {
@@ -1409,10 +1707,34 @@ body.view-grid .file-table td.col-check {
   padding: 5px;
 }
 
-/* ☆は半透明の下地なしで重ねる。 */
-body.view-grid .star-button {
-  width: 32px;
-  height: 32px;
+/* グリッドではタグをマスの左上から3行まで詰め、選択チェックを上に重ねる。 */
+body.view-grid .file-table td.col-tags {
+  position: absolute;
+  inset: 0 0 auto;
+  z-index: 1;
+  display: block;
+  width: auto;
+  pointer-events: none;
+}
+
+/* タッチ操作でもグリッドからファイルごとのメニューを開ける。 */
+body.view-grid .file-table td.col-menu {
+  position: absolute;
+  inset: auto 0 0 auto;
+  z-index: 2;
+  display: block;
+  width: auto;
+}
+
+body.view-grid .file-table td.col-menu .menu-button {
+  width: var(--grid-menu-size);
+  height: var(--grid-menu-size);
+  background: transparent;
+  color: #fff;
+}
+
+body.view-grid .file-table td.col-menu .menu-icon {
+  filter: drop-shadow(0 1px 2px #000);
 }
 
 /* フォルダー・サムネイルのない項目は、マスに種類アイコン＋名前を出す。 */
@@ -1449,7 +1771,7 @@ body.view-grid .file-table tbody tr.no-thumb td.col-name {
 body.view-grid .file-table tbody tr.no-thumb td.col-name .name-line {
   display: -webkit-box;
   -webkit-box-orient: vertical;
-  -webkit-line-clamp: 4;
+  -webkit-line-clamp: 2;
   overflow: hidden;
 }
 
@@ -1463,7 +1785,7 @@ body.view-grid .file-table tbody .operation-status {
 }
 
 /* チェック済みのマスは青枠で示す。 */
-/* 青枠はサムネイル・名前の帯・☆・□に隠れないよう、マスの一番手前に重ねて描く。 */
+/* 青枠はサムネイル・名前の帯・タグ・□に隠れないよう、マスの一番手前に重ねて描く。 */
 body.view-grid .file-table tbody tr.checked::before {
   content: "";
   position: absolute;
@@ -1474,15 +1796,153 @@ body.view-grid .file-table tbody tr.checked::before {
   pointer-events: none;
 }
 
-/* 選択（チェック）・強調・ロールオーバーは、背景色ではなく行・マスの上に半透明の青の板を重ねる（サムネイルにも隠れない。☆・□・青枠はその上）。 */
+/* 選択（チェック）・強調・ロールオーバーは、背景色ではなく行・マスの上に半透明の青の板を重ねる（サムネイルにも隠れない。タグ・□・青枠はその上）。 */
 .file-table tbody tr[data-path] {
   position: relative;
 }
 
-.file-table tbody td.col-star,
 .file-table tbody td.col-check {
   position: relative;
   z-index: 1;
+}
+
+.file-table .col-tags {
+  width: min(22vw, 17rem);
+}
+
+.file-tags {
+  position: relative;
+  display: flex;
+  flex-wrap: wrap;
+  align-content: flex-start;
+  gap: 0;
+}
+
+.file-tag {
+  position: relative;
+  isolation: isolate;
+  display: inline-block;
+  min-width: 0;
+  max-width: 100%;
+  padding: 1px 5px;
+  border: 1px solid var(--tag-color, var(--line));
+  overflow-wrap: anywhere;
+  color: inherit;
+}
+
+.file-tag::before {
+  position: absolute;
+  inset: 0;
+  z-index: -1;
+  background: var(--tag-color, var(--surface));
+  opacity: 0.5;
+  content: "";
+}
+
+.file-tag[data-pattern="rainbow"]::before {
+  background: linear-gradient(90deg, #f04d65, #ed9a38, #f3db53, #46b980, #4795e5, #a66ae6);
+}
+
+.file-tag[data-pattern="zebra"]::before {
+  background: repeating-linear-gradient(135deg, var(--tag-color) 0 4px, transparent 4px 8px);
+}
+
+body.view-grid .file-tags {
+  max-height: 48px;
+  overflow: hidden;
+}
+
+body.view-grid .file-tags.tag-rack-overflow {
+  min-height: 48px;
+}
+
+body.view-grid .file-tag-more-on-third-row {
+  position: absolute;
+  inset: 32px auto auto 0;
+}
+
+body.view-grid .file-tags .file-tag {
+  box-sizing: border-box;
+  flex: 0 0 auto;
+  height: 16px;
+  padding: 0 3px;
+  overflow: hidden;
+  color: #fff;
+  font-size: 11px;
+  line-height: 14px;
+  text-overflow: ellipsis;
+  text-shadow: 0 1px 2px #000;
+  white-space: nowrap;
+}
+
+.tag-menu {
+  width: min(28rem, calc(100vw - 24px));
+  max-height: calc(100dvh - 24px);
+  overflow: auto;
+}
+
+.tag-menu-tools {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+  margin-block: 8px;
+}
+
+.tag-menu-tools input[type="search"] {
+  flex: 1 1 9rem;
+  min-width: 0;
+}
+
+.tag-menu-folder {
+  margin-block-end: 8px;
+}
+
+.tag-menu-folder .search-scope {
+  max-width: 100%;
+  overflow-wrap: anywhere;
+}
+
+.tag-menu-list {
+  max-height: min(48dvh, 24rem);
+  min-height: 3rem;
+  margin: 0;
+  padding: 0;
+  overflow-y: auto;
+  overscroll-behavior: contain;
+  list-style: none;
+}
+
+.tag-menu-list li {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  padding-block: 3px;
+  gap: 8px;
+  border-bottom: 1px solid var(--line);
+}
+
+.tag-menu-list label {
+  display: flex;
+  flex: 1;
+  min-height: 36px;
+  min-width: 0;
+  align-items: center;
+  gap: 8px;
+  cursor: pointer;
+}
+
+.tag-menu-list input {
+  flex-shrink: 0;
+}
+
+.tag-menu .dialog-actions {
+  flex-wrap: wrap;
+}
+
+.tag-editor-preview {
+  min-height: 1.5em;
+  margin-block: 8px;
 }
 
 .file-table tbody tr.checked::after,
@@ -1552,7 +2012,8 @@ body.view-grid .file-table tbody tr.no-thumb td.col-name {
   position: relative;
   z-index: 0;
   align-items: flex-end;
-  padding: 8px;
+  justify-content: flex-start;
+  padding: 8px calc(8px + var(--grid-menu-size)) 8px 8px;
 }
 
 body.view-grid .file-table tbody tr.no-thumb td.col-name .kind-icon {
@@ -1594,7 +2055,7 @@ body.view-grid.thumb-names .file-table tbody tr:not(.no-thumb) td.col-name,
 body.view-grid .file-table tbody tr.folder-thumb td.col-name,
 body.view-grid .file-table tbody tr.processed:not(.no-thumb) td.col-name {
   position: absolute;
-  right: 0;
+  right: var(--grid-menu-size);
   bottom: 0;
   left: 0;
   z-index: 1;
@@ -1607,11 +2068,13 @@ body.view-grid .file-table tbody tr.processed:not(.no-thumb) td.col-name {
 }
 
 body.view-grid.thumb-names .file-table tbody tr:not(.no-thumb) td.col-name .name-line,
-body.view-grid .file-table tbody tr.folder-thumb td.col-name .name-line {
+body.view-grid .file-table tbody tr.folder-thumb td.col-name .name-line,
+body.view-grid .file-table tbody tr.processed:not(.no-thumb) td.col-name .name-line {
   display: -webkit-box;
   -webkit-box-orient: vertical;
   -webkit-line-clamp: 2;
   overflow: hidden;
+  overflow-wrap: anywhere;
 }
 
 /* ファイル名の帯を出すときは、帯の種類アイコンと重なる右下の小さな種類アイコンを消す。 */
@@ -1691,13 +2154,70 @@ body.view-grid .file-table tbody tr.folder-thumb .thumb {
 .search-files-list {
   max-height: 160px;
   margin: 0;
-  padding-inline-start: 20px;
+  padding: 0;
   overflow: auto;
+  list-style: none;
+}
+
+.search-files-list li {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  padding: 6px 8px;
+  border: 1px solid var(--accent);
+  border-radius: 6px;
+  background: var(--surface-sub);
+}
+
+.search-files-list li + li {
+  margin-top: 6px;
+}
+
+.search-files-list span {
+  min-width: 0;
   overflow-wrap: anywhere;
 }
 
 .search-files-list button {
-  margin-inline-start: 8px;
+  flex: none;
+}
+
+.search-key-list:not([hidden]) {
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(min(100%, 96px), 1fr));
+  gap: 6px;
+  max-height: min(32dvh, 240px);
+  overflow: auto;
+  padding: 3px;
+  overscroll-behavior: contain;
+}
+
+.dialog .search-key-tile {
+  display: grid;
+  grid-template-rows: auto 1fr;
+  align-content: start;
+  gap: 4px;
+  min-width: 0;
+  padding: 3px;
+  border: 2px solid var(--line);
+  border-radius: 6px;
+  color: var(--text);
+  background: var(--surface-sub);
+  overflow-wrap: anywhere;
+}
+
+.dialog .search-key-tile[aria-pressed="true"] {
+  border-color: var(--accent);
+  background: var(--selected);
+}
+
+.search-key-tile img {
+  display: block;
+  width: 100%;
+  height: auto;
+  aspect-ratio: 4 / 3;
+  object-fit: contain;
 }
 
 .search-advanced > summary {
@@ -1809,104 +2329,6 @@ body.view-grid .file-table tbody tr.folder-thumb .thumb {
   display: none;
 }
 
-/* ★の数字の段階（1〜10）: 青→緑→黄→赤へ段階的に色を変えた丸バッジ。 */
-.star-badge {
-  display: inline-flex;
-  align-items: center;
-  justify-content: center;
-  min-width: 1.5em;
-  height: 1.5em;
-  padding: 0 0.2em;
-  border-radius: 999px;
-  background: var(--badge, #666);
-  color: #fff;
-  font-size: 0.8em;
-  font-weight: 700;
-  line-height: 1;
-}
-
-.star-badge[hidden] {
-  display: none;
-}
-
-.star-badge[data-level="1"] { --badge: hsl(215 70% 45%); }
-.star-badge[data-level="2"] { --badge: hsl(195 75% 38%); }
-.star-badge[data-level="3"] { --badge: hsl(175 70% 32%); }
-.star-badge[data-level="4"] { --badge: hsl(145 55% 34%); }
-.star-badge[data-level="5"] { --badge: hsl(100 50% 34%); }
-.star-badge[data-level="6"] { --badge: hsl(65 70% 32%); }
-.star-badge[data-level="7"] { --badge: hsl(42 90% 40%); }
-.star-badge[data-level="8"] { --badge: hsl(25 90% 45%); }
-.star-badge[data-level="9"] { --badge: hsl(8 80% 48%); }
-.star-badge[data-level="10"] { --badge: hsl(340 75% 45%); }
-.star-badge[data-level="11"] { --badge: transparent; }
-
-/* 丸ボタン（プレビュー・漫画ビューアー）の★のバッジは★の絵と同じくらいの大きさにする。 */
-.overlay-button .star-badge,
-.comic-overlay button .star-badge {
-  font-size: 0.95rem;
-}
-
-#star-list-button .star-badge {
-  font-size: 0.8rem;
-}
-
-/* 全ファイル一覧のボタンはメニューと同じ文字で表示する。 */
-#star-list-all {
-  color: var(--text);
-  font-size: 0.65rem;
-  font-weight: 700;
-}
-
-.star-toggle.has-star-level .overlay-icon,
-#star-list-button.is-all-files .overlay-icon {
-  display: none;
-}
-
-/* ★メニュー: ★・1〜10・ALLを4列に並べる。 */
-.star-level-menu {
-  position: fixed;
-  z-index: 20;
-  display: grid;
-  grid-template-columns: repeat(4, 44px);
-  gap: 6px;
-  padding: 8px;
-  background: var(--surface);
-  border: 1px solid var(--line);
-  border-radius: 12px;
-  box-shadow: 0 6px 18px var(--shadow);
-}
-
-.star-level-menu[hidden] {
-  display: none;
-}
-
-.star-level-choice {
-  display: inline-flex;
-  align-items: center;
-  justify-content: center;
-  width: 44px;
-  height: 44px;
-  padding: 0;
-  border: 1px solid var(--line);
-  border-radius: 10px;
-  background: var(--surface);
-  color: var(--star);
-  font-size: 1.2rem;
-  font-weight: 700;
-  cursor: pointer;
-}
-
-.star-level-choice[data-choice="all"] {
-  color: inherit;
-  font-size: 0.85rem;
-}
-
-.star-level-choice[aria-pressed="true"] {
-  border-color: var(--star);
-  box-shadow: inset 0 0 0 2px var(--star);
-}
-
 /* viewer:playback.css */
 /* ファイルの詳細: 見出しごとに項目名と値の表。値は長いパスでも折り返し、選んでコピーできる。 */
 .info-dialog {
@@ -2010,19 +2432,6 @@ body.view-grid .file-table tbody tr.folder-thumb .thumb {
 }
 
 .dest-menu[hidden] {
-  display: none;
-}
-
-/* ★の段階を選ぶメニュー: 上部★メニューと同じ4列のマス目（★・1〜10・☆）。 */
-.dest-menu.star-grid {
-  display: grid;
-  grid-template-columns: repeat(4, 44px);
-  gap: 6px;
-  padding: 8px;
-  border-radius: 12px;
-}
-
-.dest-menu.star-grid[hidden] {
   display: none;
 }
 

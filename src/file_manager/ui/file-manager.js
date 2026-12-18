@@ -9,10 +9,6 @@ const elements = {
   copyButton: document.getElementById("copy-button"),
   moveButton: document.getElementById("move-button"),
   destinationButton: document.getElementById("destination-button"),
-  starListButton: document.getElementById("star-list-button"),
-  starListBadge: document.getElementById("star-list-badge"),
-  starListAll: document.getElementById("star-list-all"),
-  starLevelMenu: document.getElementById("star-level-menu"),
   destMenu: document.getElementById("dest-menu"),
   bookmarkButton: document.getElementById("bookmark-button"),
   bookmarkMenu: document.getElementById("bookmark-menu"),
@@ -27,6 +23,7 @@ const elements = {
   listThumbScaleButton: document.getElementById("list-thumb-scale-button"),
   toolMenuButton: document.getElementById("tool-menu-button"),
   toolMenu: document.getElementById("tool-menu"),
+  copyUrlButton: document.getElementById("copy-url-button"),
   syncButton: document.getElementById("sync-button"),
   transferDialog: document.getElementById("transfer-dialog"),
   transferTitle: document.getElementById("transfer-title"),
@@ -66,7 +63,8 @@ const elements = {
   searchFilesInput: document.getElementById("search-files-input"),
   searchFilesList: document.getElementById("search-files-list"),
   searchAdvanced: document.getElementById("search-advanced"),
-  searchUseKeys: document.getElementById("search-use-keys"),
+  searchKeyEnabled: document.getElementById("search-key-enabled"),
+  searchKeyList: document.getElementById("search-key-list"),
   searchThreshold: document.getElementById("search-threshold"),
   searchSubmit: document.getElementById("search-submit"),
   searchProgress: document.getElementById("search-progress"),
@@ -93,16 +91,21 @@ const elements = {
 const SEARCH_HASH = "#search?";
 const SIMILAR_HASH = "#similar?";
 const SIMILAR_GROUPS_HASH = "#similar-groups";
+const SHARED_GROUPS_HASH = `${SIMILAR_GROUPS_HASH}?`;
 // 定数: 検索結果のタブ（すべて・ファイル名・内容）。
 const SEARCH_TABS = ["all", "name", "content"];
+// 定数: URLから復元する検索結果の並べ替え列。
+const SEARCH_SORT_KEYS = ["starred", "name", "mtime", "kind", "size"];
+// 状態: 一覧の読込順と、共有前に完了を待つ内容検索。
+let viewLoadVersion = 0;
+let pendingContentResults = null;
 
 // 関数: 検索・類似検索の表示か。
 function isSearchMode(mode = state.mode) {
   return mode === "search" || mode === "similar";
 }
 
-// 定数: ★一覧（#stars は★、#stars/N は数字の段階）と全ファイル一覧を表すURLのハッシュ。
-const STARS_HASH = "#stars";
+// 定数: 全ファイル一覧を表すURLのハッシュ。
 const ALL_HASH = "#all";
 // 定数: ★の段階の上限（null＝なし、0＝★、1〜10＝数字）。
 const MAX_STAR_LEVEL = 10;
@@ -113,10 +116,6 @@ const DEFAULT_SORT = { name: { key: "name", direction: "asc" }, stars: { key: "s
 // 定数: 名前の比較（数字は数として比べる。9万件超の並べ替えでも速いよう使い回す）。
 const NAME_COLLATOR = new Intl.Collator("ja", { numeric: true });
 
-// 関数: ★一覧のハッシュを作る（★は #stars、数字は #stars/N）。
-function starsHash(level) {
-  return level ? `${STARS_HASH}/${level}` : STARS_HASH;
-}
 
 // 関数: 項目の★の段階を返す（null＝なし、0＝★、1〜10＝数字）。
 function starLevelOf(entry) {
@@ -130,46 +129,6 @@ function starLevelText(level) {
   return level === 0 ? "★" : `★${level}`;
 }
 
-// 関数: 数字の段階の色付き丸バッジを作る。
-function starBadge(level) {
-  const badge = document.createElement("span");
-  badge.className = "star-badge";
-  badge.dataset.level = String(level);
-  badge.textContent = level === SEARCH_KEY_LEVEL ? starLevelText(level) : String(level);
-  return badge;
-}
-
-// 関数: 数字の段階では★の絵を隠し、同じ色のバッジを表示する。
-function updateStarLevelBadge(button, badge, level) {
-  const numbered = level >= 1;
-  button.classList.toggle("has-star-level", numbered);
-  badge.hidden = !numbered;
-  if (numbered) {
-    badge.dataset.level = String(level);
-    badge.textContent = level === SEARCH_KEY_LEVEL ? starLevelText(level) : String(level);
-  }
-}
-
-// 関数: ★の段階の表示（☆・★は文字、数字はバッジ）を作る。
-function starSymbol(level) {
-  return level >= 1 ? starBadge(level) : document.createTextNode(level === 0 ? "★" : "☆");
-}
-
-// 関数: ★の段階を保存し、一覧・検索結果の同じ項目へ反映する。
-async function setStarLevel(entry, level) {
-  await callApi("/api/stars", { action: "set", path: entry.path, level });
-  const targets = new Set([entry]);
-  for (const list of [state.entries, state.nameEntries, state.contentEntries]) {
-    for (const item of list || []) if (item.path === entry.path) targets.add(item);
-  }
-  for (const item of targets) {
-    item.starred = level !== null;
-    item.star_level = level;
-  }
-  updateReferenceEntries((entries) => entries.map((item) => item.path === entry.path
-    ? { ...item, starred: level !== null, star_level: level } : item));
-  showStatus(level === null ? `「${entry.name}」の★を外しました` : `「${entry.name}」を${starLevelText(level)}にしました`);
-}
 
 // 定数: 宛先フォルダーの保存キー（端末のブラウザ）。
 const DESTINATION_KEY = "explorer-destination";
@@ -234,40 +193,108 @@ const state = {
 
 // 定数: 一度に描く行数（ファイルが多いフォルダーで画面が止まらないよう少しずつ足す）。
 const RENDER_CHUNK = 200;
-// 定数: 類似グループ表示の更新で台帳に問い合わせる1回のファイル数。
-const GROUP_REFRESH_BATCH = 500;
 // 定数: スピナーを出すまでの待ち時間（ミリ秒）。
 const SPINNER_DELAY = 300;
 // 定数: サムネイルを同時に読み込む数。
 const THUMB_CONCURRENCY = 2;
-// 状態: 通信中の数とスピナー表示タイマー。
-let busyCount = 0;
+// 状態: 通信中の処理名とスピナー表示タイマー。
+const busyRequests = new Map();
 let spinnerTimer = null;
 // 定数: 中央のスピナーと、比較検索の実行中だけ表示する中止ボタン。
 const spinner = document.getElementById("spinner");
+const spinnerTrigger = document.getElementById("spinner-trigger");
+const spinnerStatus = document.getElementById("spinner-status");
 const cancelComparisonButton = document.getElementById("cancel-comparison");
 // 状態: 現在のタブから実行中の検索または同一ファイルの削除。
 let activeComparison = null;
 // 定数: 中止ボタンの進捗を問い合わせる間隔。
 const COMPARISON_PROGRESS_INTERVAL = 500;
 
-// 関数: 通信の開始・終了を数え、0.3秒を超えた通信中だけスピナーを出す。
-function setBusy(started) {
-  busyCount += started ? 1 : -1;
-  if (busyCount > 0) {
-    if (!spinnerTimer && spinner.hidden) {
-      spinnerTimer = setTimeout(() => {
-        spinner.hidden = false;
-        if (!cancelComparisonButton.hidden) cancelComparisonButton.focus({ preventScroll: true });
-      }, SPINNER_DELAY);
-    }
-    return;
-  }
-  busyCount = 0;
-  clearTimeout(spinnerTimer);
-  spinnerTimer = null;
-  spinner.hidden = true;
+// 定数: 件数を取得できないAPI通信でも、中央に何を処理しているかを出す。
+const API_PROGRESS_LABELS = {
+  "/api/all": "全ファイル一覧を読み込み中", "/api/list": "フォルダーを読み込み中",
+  "/api/roots": "共有フォルダーを確認中", "/api/locate": "所在を確認中",
+  "/api/info": "ファイルの詳細を読み込み中", "/api/stars": "★を確認中",
+  "/api/comic": "プレビューを読み込み中", "/api/comic/page": "ページを読み込み中",
+  "/api/delete": "ファイルを削除中", "/api/paste": "ファイルをコピー中", "/api/move": "ファイルを移動中",
+  "/api/rename": "名前を変更中", "/api/mkdir": "フォルダーを追加中", "/api/open-windows": "エクスプローラーで開く準備中",
+  "/api/search/name": "ファイル名を検索中", "/api/search/shared-groups": "類似グループを読み込み中",
+  "/api/search/shared-results": "検索結果を読み込み中", "/api/thumb/detail": "ファイル情報を確認中",
+  "/api/video/repairable": "動画を確認中", "/api/video/repair": "動画を修復中",
+  "/api/event-trimmer": "Eventトリマーを更新中",
+};
+
+// 関数: 総数が分かっている工程だけ、実際の件数と割合を添える。
+function progressLabel(label, progress, unit = "") {
+  if (!Number.isFinite(progress?.total) || progress.total <= 0 || !Number.isFinite(progress.done)) return label;
+  const { done, total } = progress;
+  const percent = Math.max(0, Math.min(100, Math.floor(done * 100 / total)));
+  return `${label} ${done.toLocaleString("ja-JP")}/${total.toLocaleString("ja-JP")}${unit}（${percent}%）`;
 }
+
+// 関数: 中央のスピナーに表示する読み上げ用テキストとヒントを揃える。
+function renderBusyProgress() {
+  const labels = [...new Set(busyRequests.values())];
+  const status = activeComparison ? comparisonProgressLabel(activeComparison) : labels.join("・");
+  const message = status || "読み込み中";
+  setSpinnerLabel(spinnerTrigger, message);
+}
+
+// 関数: 0.3秒を超えた通信だけをモーダル表示し、最後の通信が完了したら閉じる。
+function beginBusy(label) {
+  const request = Symbol();
+  busyRequests.set(request, label);
+  renderBusyProgress();
+  if (!spinnerTimer && !spinner.open) {
+    spinnerTimer = setTimeout(() => {
+      spinnerTimer = null;
+      spinner.hidden = false;
+      spinner.showModal();
+      if (!cancelComparisonButton.hidden) cancelComparisonButton.focus({ preventScroll: true });
+    }, SPINNER_DELAY);
+  }
+  return () => {
+    busyRequests.delete(request);
+    if (busyRequests.size) {
+      renderBusyProgress();
+      return;
+    }
+    clearTimeout(spinnerTimer);
+    spinnerTimer = null;
+    spinnerStatus.classList.remove("is-visible");
+    if (spinner.open) spinner.close();
+    spinner.hidden = true;
+  };
+}
+
+// イベント: 通信待ちはEscで閉じず、対応する処理だけ専用の中止ボタンを使う。
+spinner.addEventListener("cancel", (event) => event.preventDefault());
+
+// 関数: モーダルの外と中央スピナーに向けたスクロール・スワイプを止める。
+function guardModalScroll(event) {
+  if (!document.querySelector("dialog[open]")) return;
+  const dialog = event.target.closest?.("dialog[open]");
+  const active = document.activeElement?.closest("dialog[open]") ?? (spinner.open ? spinner : null);
+  if (dialog && dialog !== spinner && (!active || active === dialog)) {
+    const point = event.touches?.[0] ?? event;
+    if (event.target !== dialog || !Number.isFinite(point.clientX)) return;
+    const bounds = dialog.getBoundingClientRect();
+    if (point.clientX >= bounds.left && point.clientX <= bounds.right
+        && point.clientY >= bounds.top && point.clientY <= bounds.bottom) return;
+  }
+  event.preventDefault();
+}
+
+// イベント: iOSで指を置いた後も止められるよう、常に捕捉段階で待ち受ける。
+for (const type of ["wheel", "touchmove"]) {
+  window.addEventListener(type, guardModalScroll, { capture: true, passive: false });
+}
+window.addEventListener("keydown", (event) => {
+  if (event.target === cancelComparisonButton && event.key === " ") return;
+  if (["ArrowUp", "ArrowDown", "ArrowLeft", "ArrowRight", "PageUp", "PageDown", "Home", "End", " "].includes(event.key)) {
+    guardModalScroll(event);
+  }
+}, { capture: true });
 
 // 関数: 仮想パスをURLのハッシュへ変換する。
 function pathToHash(path) {
@@ -344,10 +371,21 @@ function similarHash(path, scope) {
   return SIMILAR_HASH + new URLSearchParams({ path, scope }).toString();
 }
 
+// 関数: 類似グループを表示するハッシュか。旧形式も処理する。
+function isSimilarGroupsHash(hash = location.hash) {
+  return hash === SIMILAR_GROUPS_HASH || hash.startsWith(SHARED_GROUPS_HASH);
+}
+
 // 関数: URLのハッシュを表示モードと仮想パスへ戻す。検索ではpathにハッシュ全体（表示の識別用）を入れる。
 function parseHash() {
-  if (location.hash === ALL_HASH) return { mode: "all", path: ALL_HASH };
-  if (location.hash === SIMILAR_GROUPS_HASH) return { mode: "similarGroups", path: SIMILAR_GROUPS_HASH };
+  if (location.hash.startsWith(TAGS_HASH)) {
+    return { mode: "tags", path: location.hash, tagFilters: activeTagFilters(), tagScope: activeTagScope() };
+  }
+  if (location.hash === ALL_HASH || location.hash.startsWith(`${ALL_HASH}?`)) {
+    const allScope = new URLSearchParams(location.hash.slice(ALL_HASH.length + 1)).get("scope") ?? "";
+    return { mode: "all", path: location.hash, allScope };
+  }
+  if (isSimilarGroupsHash()) return { mode: "similarGroups", path: location.hash };
   const starMatch = location.hash.match(/^#stars(?:\/(\d+))?$/);
   if (starMatch && Number(starMatch[1] || 0) <= SEARCH_KEY_LEVEL) {
     return { mode: "stars", path: location.hash, starLevel: Number(starMatch[1] || 0) };
@@ -358,9 +396,10 @@ function parseHash() {
       return {
         mode,
         path: location.hash,
+        sharedSearchId: params.get("id") ?? params.get("share"),
         search: {
           q: params.get("q") || "", scope: params.get("scope") || "", path: params.get("path") || "",
-          result: params.get("result") || "",
+          result: params.has("reference") ? "reference" : params.get("result") || "",
         },
       };
     }
@@ -375,13 +414,14 @@ function parseHash() {
 }
 
 // 関数: API呼び出し。エラー応答は例外にする。
-async function callApi(url, body) {
+async function callApi(url, body, { background = false } = {}) {
   const options = body
     ? { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(body) }
     : {};
   let response;
   let data = {};
-  setBusy(true);
+  const path = url.split("?", 1)[0];
+  const endBusy = background ? null : beginBusy(API_PROGRESS_LABELS[path] ?? "読み込み中");
   try {
     response = await fetch(url, options);
     try {
@@ -390,7 +430,7 @@ async function callApi(url, body) {
       data = {};
     }
   } finally {
-    setBusy(false);
+    endBusy?.();
   }
   if (!response.ok) throw new Error(data.error || `通信エラー (${response.status})`);
   return data;
@@ -415,6 +455,81 @@ function showStatus(message, isError = false) {
   elements.status.classList.toggle("error", isError);
   elements.status.hidden = false;
   toastTimer = setTimeout(() => (elements.status.hidden = true), isError ? TOAST_ERROR_DURATION : TOAST_DURATION);
+}
+
+// 関数: URLをクリップボードに書き込み、成功したかを返す。
+async function copyUrl(url) {
+  let copied = false;
+  if (navigator.clipboard?.writeText) {
+    try {
+      await navigator.clipboard.writeText(url);
+      copied = true;
+    } catch {
+      // クリップボードAPIを使えない場合は、下の選択コピーを試す。
+    }
+  }
+
+  if (!copied) {
+    // LANのHTTP接続でも使えるよう、一時的な入力欄からコピーする。
+    const focused = document.activeElement;
+    const field = document.createElement("textarea");
+    field.value = url;
+    field.readOnly = true;
+    field.style.position = "fixed";
+    field.style.inset = "0 auto auto 0";
+    field.style.opacity = "0";
+    document.body.append(field);
+    try {
+      field.select();
+      field.setSelectionRange(0, url.length);
+      copied = document.execCommand("copy");
+    } catch {
+      copied = false;
+    } finally {
+      field.remove();
+      focused?.focus?.({ preventScroll: true });
+    }
+  }
+
+  return copied;
+}
+
+// 関数: 現在のURLをコピーする。検索中なら結果の保存を待つ。
+async function copyCurrentUrl() {
+  const { mode, sharedSearchId } = parseHash();
+  const sharingGroups = mode === "similarGroups";
+  const sharingSearch = isSearchMode(mode);
+  try {
+    if (sharingGroups) {
+      if (state.similarGroups?.hash !== location.hash) throw new Error("共有できる類似グループがありません");
+    } else if (sharingSearch) {
+      if (state.path !== location.hash) throw new Error("検索結果を読み込み中です");
+      if (sharedSearchId === null && pendingContentResults) {
+        const version = viewLoadVersion;
+        showStatus("検索結果の保存を待っています");
+        await pendingContentResults;
+        if (version !== viewLoadVersion) return;
+      }
+      if (!parseHash().sharedSearchId || state.search.shareUnavailable) {
+        throw new Error("共有できる検索結果がありません");
+      }
+    }
+    const url = new URL(location.href);
+    if (await copyUrl(url.href)) {
+      showStatus("現在のURLをコピーしました");
+    } else if (sharingGroups || sharingSearch) {
+      // 非同期の保存後にコピーが許可されない端末でも、押し直してコピーできるようにする。
+      const dialog = document.getElementById("shared-url-dialog");
+      const field = document.getElementById("shared-url-input");
+      field.value = url.href;
+      dialog.showModal();
+      field.select();
+    } else {
+      showStatus("現在のURLをコピーできませんでした", true);
+    }
+  } catch (error) {
+    showStatus(error.message, true);
+  }
 }
 
 // 定数: 種類アイコン（Material Symbolsの塗り版）。フォルダー・動画・画像だけSVGで出す。
@@ -462,11 +577,11 @@ function fileTypeIcon(entry, className) {
 }
 
 // 関数: 動画・画像のサムネイル画像を作る（画面に入ってから読み込む）。それ以外はnull。
-function thumbImage(entry) {
+function thumbImage(entry, { standalone = false } = {}) {
   const kind = entryKind(entry);
   const extension = entry.name.split(".").pop().toLowerCase();
   const gridVariant = currentViewMode().variant;
-  const variant = gridVariant || (kind === "video" || kind === "archive" ? listThumbVariant() : "");
+  const variant = standalone ? "grid3" : gridVariant || (kind === "video" || kind === "archive" ? listThumbVariant() : "");
   // 動画・画像と、中の最初の画像を使うZIP・RAR・7zが対象。グリッドではフォルダー（共有フォルダーは除く）も中身を並べた画像にする。
   const folderTile = entry.is_dir && Boolean(gridVariant) && !entry.is_root;
   if (!folderTile && kind !== "video" && kind !== "image" && !COMIC_EXTENSIONS.includes(extension)) return null;
@@ -476,9 +591,13 @@ function thumbImage(entry) {
   image.decoding = "async";
   image.alt = "";
   // 更新日時をURLに含め、ファイルが変わったときだけ読み直させる。読み込みは見えてから順番に行う。
-  image.dataset.src =
+  const url =
     `/api/thumb?path=${encodeURIComponent(entry.path)}&v=${entry.mtime}` + (variant ? `&variant=${variant}` : "");
-  thumbObserver.observe(image);
+  if (standalone) image.src = url;
+  else {
+    image.dataset.src = url;
+    thumbObserver.observe(image);
+  }
   return image;
 }
 
@@ -667,8 +786,12 @@ function renderBreadcrumb() {
   const crumbs = [{ label: "ルート", path: "" }];
   if (state.mode === "stars") {
     crumbs.push({ label: `${starLevelText(state.starLevel)}一覧`, hash: state.path });
+  } else if (state.mode === "tags") {
+    const names = activeTagFilters().map((id) => tagCatalog.get(id)?.name || id).join(" ＋ ");
+    crumbs.push({ label: names || "タグ", hash: state.path });
   } else if (state.mode === "all") {
-    crumbs.push({ label: "ALL（全ファイル）", hash: ALL_HASH });
+    const label = state.allScope ? `${displayLocation(state.allScope)}（全ファイル）` : "ALL（全ファイル）";
+    crumbs.push({ label, hash: state.path });
   } else if (isSearchMode()) {
     renderSearchCrumb();
     return;
@@ -854,6 +977,7 @@ function renderTable() {
   thumbObserver.disconnect();
   thumbQueue.clear();
   thumbDetailObserver.disconnect();
+  tagRackObserver.disconnect();
   thumbDetailQueue.clear();
   elements.body.replaceChildren();
   state.sorted = sortedEntries();
@@ -913,21 +1037,6 @@ function buildRow(entry) {
     row.classList.toggle("destination", entry.path === state.destination);
     if (entry.is_root && !entry.available) row.classList.add("unavailable");
 
-    // ★はファイルだけに付ける。
-    const starCell = document.createElement("td");
-    starCell.className = "col-star";
-    if (!entry.is_dir) {
-      const starButton = document.createElement("button");
-      starButton.type = "button";
-      starButton.className = "star-button";
-      applyStarButton(starButton, entry);
-      starButton.addEventListener("click", (event) => {
-        event.stopPropagation();
-        toggleStar(entry, starButton);
-      });
-      starCell.append(starButton);
-    }
-
     const checkCell = document.createElement("td");
     checkCell.className = "col-check";
     const checkbox = document.createElement("input");
@@ -964,7 +1073,7 @@ function buildRow(entry) {
         nameCell.append(subLine("sub-line similar-location", displayLocation(folder)));
       }
       if (state.similarGroups === null && entry.hit) nameCell.append(subLine("sub-line hit-line", hitLabel(entry)));
-    } else if ((state.mode === "stars" || state.mode === "all") && entry.location) {
+    } else if (["stars", "tags", "all"].includes(state.mode) && entry.location) {
       nameCell.append(subLine("sub-line", displayLocation(entry.location)));
     } else if (isSearchMode() && entry.location !== undefined) {
       nameCell.append(subLine("sub-line", searchLocation(entry.location)));
@@ -1006,7 +1115,7 @@ function buildRow(entry) {
     });
     menuCell.append(menuButton);
 
-    row.append(starCell, checkCell, nameCell, modifiedCell, kindCell, sizeCell, thumbCell, menuCell);
+    row.append(checkCell, nameCell, fileTagCell(entry, !listView), modifiedCell, kindCell, sizeCell, thumbCell, menuCell);
     if (entry.operationStatus) disableProcessedRow(row, entry.operationStatus);
     // スマホはタップで開く。PCはクリックで選択し、ダブルクリックで開く（Windowsのエクスプローラーと同じ）。
     row.addEventListener("click", (event) => {
@@ -1110,21 +1219,6 @@ function cell(className, text) {
   return element;
 }
 
-// 関数: ★ボタンの表示を項目の状態に合わせる。
-function applyStarButton(button, entry) {
-  const level = starLevelOf(entry);
-  button.replaceChildren(starSymbol(level));
-  button.setAttribute("aria-pressed", String(level !== null));
-  const label = `${entry.name}の★（${starLevelText(level)}）`;
-  button.setAttribute("aria-label", label);
-  button.title = label;
-}
-
-// 関数: 一覧の★の段階をメニューから選ぶ（RAG検索の★と共有）。
-function toggleStar(entry, button) {
-  openStarMenu(entry, button, () => applyStarButton(button, entry));
-}
-
 // 関数: ツールバーとすべて選択の状態を更新する。
 function updateToolbar() {
   const checkedEntries = state.entries.filter((entry) => state.checked.has(entry.path));
@@ -1144,15 +1238,9 @@ function updateToolbar() {
   elements.destinationButton.setAttribute("aria-pressed", String(isDestinationHere));
   elements.destinationButton.title = isDestinationHere ? "宛先を解除" : "宛先にする";
   elements.breadcrumb.classList.toggle("destination-here", isDestinationHere);
-  const allFiles = state.mode === "all";
-  const listStarLevel = state.mode === "stars" ? state.starLevel : null;
-  const starListLabel = allFiles ? "ALL（全ファイル）" : `${listStarLevel === null ? "★" : starLevelText(listStarLevel)}一覧`;
-  elements.starListButton.setAttribute("aria-pressed", String(listStarLevel !== null || allFiles));
-  elements.starListButton.setAttribute("aria-label", starListLabel);
-  elements.starListButton.title = starListLabel;
-  updateStarLevelBadge(elements.starListButton, elements.starListBadge, listStarLevel);
-  elements.starListButton.classList.toggle("is-all-files", allFiles);
-  elements.starListAll.hidden = !allFiles;
+  const filterCount = activeTagFilters().length;
+  tagUI["filter-button"].setAttribute("aria-pressed", String(filterCount > 0));
+  tagUI["filter-button"].title = filterCount ? `タグで絞り込み中（${filterCount}件）` : "タグで絞り込む";
   elements.backButton.disabled = state.returningFromSimilarGroups || (state.historyIndex <= 0 && state.mode !== "similarGroups");
   elements.selectAll.disabled = state.similarGroups !== null && selectableCount === 0;
   elements.selectAll.checked = selectableCount > 0 && checkedEntries.length === selectableCount;
@@ -1317,117 +1405,42 @@ function scrollToEntry(path) {
   return row;
 }
 
-// 定数: 大きな類似グループ結果をブラウザーに保存するデータベースとストア。
-const SIMILAR_GROUPS_DB = "delver-similar-groups";
-const SIMILAR_GROUPS_STORE = "results";
-
-// 状態: 検索直後に、履歴の移動先へ渡すグループ結果。
-let pendingSimilarGroups = null;
-
-// 関数: IndexedDBの読み書きを行い、確定後に結果を返す。
-function withSimilarGroupsStore(mode, action) {
-  return new Promise((resolve, reject) => {
-    const open = indexedDB.open(SIMILAR_GROUPS_DB, 1);
-    open.onupgradeneeded = () => open.result.createObjectStore(SIMILAR_GROUPS_STORE);
-    open.onerror = () => reject(open.error);
-    open.onsuccess = () => {
-      const db = open.result;
-      try {
-        const transaction = db.transaction(SIMILAR_GROUPS_STORE, mode);
-        transaction.onabort = () => {
-          db.close();
-          reject(transaction.error ?? new Error("類似グループの読み書きが中断されました"));
-        };
-        let readResult;
-        try {
-          readResult = action(transaction.objectStore(SIMILAR_GROUPS_STORE));
-        } catch (error) {
-          transaction.abort();
-          throw error;
-        }
-        transaction.oncomplete = () => {
-          db.close();
-          resolve(readResult?.());
-        };
-      } catch (error) {
-        db.close();
-        reject(error);
-      }
-    };
-  });
-}
-
-// 関数: 最新の結果と、操作済みの行の初期状態をまとめて置き換える。
-function saveSimilarGroups(result) {
-  return withSimilarGroupsStore("readwrite", (store) => {
-    store.put(result, "latest");
-    store.put({ id: result.id, entries: new Map() }, "processed");
-  });
-}
-
-// 関数: 結果本体と削除・移動済みの行を同じ時点の状態で読む。
-function readSimilarGroups() {
-  return withSimilarGroupsStore("readonly", (store) => {
-    const latest = store.get("latest");
-    const operations = store.get("processed");
-    return () => {
-      const result = latest.result;
-      return result ? {
-        result,
-        processed: operations.result?.id === result.id ? (operations.result.entries ?? new Map()) : new Map(),
-      } : null;
-    };
-  });
-}
-
-// 関数: 一覧本体を読み書きせず、同じ検索結果の操作済みの行だけを追加する。
-function saveSimilarGroupOperations(id, entries) {
-  return withSimilarGroupsStore("readwrite", (store) => {
-    const request = store.get("processed");
-    request.onsuccess = () => {
-      const operations = request.result;
-      if (operations?.id !== id) return;
-      for (const entry of entries) operations.entries.set(entry.path, entry);
-      store.put(operations, "processed");
-    };
-  });
-}
-
-// 関数: 保存済みの結果を表示し、初回表示に必要なら共有フォルダー名を取得する。
-async function loadSimilarGroupsView() {
-  const index = state.historyIndex;
-  const entering = state.mode !== "similarGroups";
-  const pending = pendingSimilarGroups;
-  pendingSimilarGroups = null;
-  const isCurrent = () => location.hash === SIMILAR_GROUPS_HASH && state.historyIndex === index;
-  let saved;
+// 関数: サーバーに保存されたグループと現在の行をまとめて読み込む。
+async function loadSimilarGroupsView(hash, isCurrent) {
+  const params = new URLSearchParams(hash.slice(SHARED_GROUPS_HASH.length));
+  const id = params.get("id");
+  let result;
   try {
-    saved = pending ? { result: pending, processed: new Map() } : await readSimilarGroups();
-    if (!isCurrent()) return;
-    await loadRootNames();
+    if (!id) throw new Error("類似グループのIDがありません。類似グループを検索し直してください");
+    [result] = await Promise.all([
+      callApi(`/api/search/shared-groups?${new URLSearchParams({ id })}`),
+      loadRootNames(),
+    ]);
   } catch (error) {
     if (isCurrent()) showStatus(`類似グループを開けません: ${error.message}`, true);
   }
   if (!isCurrent()) return;
   state.mode = "similarGroups";
-  state.path = SIMILAR_GROUPS_HASH;
-  state.checked.clear();
-  state.anchor = "";
-  state.highlight = "";
-  state.renderLimit = 0;
-  if (saved) {
-    const { result, processed } = saved;
+  state.path = hash;
+  if (state.similarGroups?.hash !== hash || !result) {
+    state.checked.clear();
+    state.anchor = "";
+    state.highlight = "";
+    state.renderLimit = 0;
+  }
+  if (result) {
     state.lastFolderPath = result.folderPath;
-    state.similarGroups = { ...result, hash: SIMILAR_GROUPS_HASH, processed, refreshVersion: 0 };
-    if (pending && entering && index > 0) history.replaceState({ ...history.state, similarGroupsFrom: result.originHash }, "");
-    renderSimilarGroups(result.groups.flat());
+    const { entries, processed, ...snapshot } = result;
+    state.similarGroups = { ...snapshot, id, hash, previousView: history.state?.previousGroupView,
+      processed: new Map(processed.map((entry) => [entry.path, entry])) };
+    renderSimilarGroups(entries);
+    if (result.star_error) showStatus(`★を読み込めません: ${result.star_error}`, true);
   } else {
     state.similarGroups = null;
     state.entries = [];
     renderBreadcrumb();
     renderSearchTabs();
     renderTable();
-    if (saved === null) showStatus("このブラウザーに保存された類似グループはありません");
   }
   syncTreeAfterLoad();
 }
@@ -1451,26 +1464,6 @@ function renderSimilarGroups(entries) {
   renderTable();
 }
 
-// 関数: 現在のグループにあるパスだけを再取得し、別の画面へ移った場合は結果を捨てる。
-async function refreshSimilarGroups(grouping) {
-  const paths = grouping.groups.flat().map((entry) => entry.path).filter((path) => !grouping.processed.has(path));
-  const entries = [];
-  const version = ++grouping.refreshVersion;
-  const isActive = () => state.similarGroups === grouping && location.hash === grouping.hash && grouping.refreshVersion === version;
-  try {
-    for (let offset = 0; offset < paths.length; offset += GROUP_REFRESH_BATCH) {
-      const data = await callApi("/api/search/group-entries", { paths: paths.slice(offset, offset + GROUP_REFRESH_BATCH) });
-      if (!isActive()) return;
-      for (const entry of data.entries) entries.push(entry);
-      if (data.star_error) showStatus(`★を読み込めません: ${data.star_error}`, true);
-    }
-    if (!isActive()) return;
-    renderSimilarGroups(entries);
-  } catch (error) {
-    if (isActive()) showStatus(error.message, true);
-  }
-}
-
 // 関数: 履歴に検索前の一覧があれば戻り、ブックマークから開いた場合は保存した場所へ移る。
 function closeSimilarGroups() {
   if (state.returningFromSimilarGroups) return;
@@ -1484,10 +1477,6 @@ function closeSimilarGroups() {
 // 関数: 表示中のグループには成功した項目だけを反映し、通常一覧では読み込み直す。
 async function refreshAfterFileOperation(grouping, succeeded, label) {
   if (!grouping) {
-    if (succeeded.length) {
-      const paths = new Set(succeeded.map((result) => result.path));
-      updateReferenceEntries((entries) => entries.filter((entry) => !paths.has(entry.path)));
-    }
     if (state.similarGroups?.hash !== location.hash) await loadView();
     return;
   }
@@ -1517,43 +1506,68 @@ async function refreshAfterFileOperation(grouping, succeeded, label) {
   }
   if (processed.length) {
     try {
-      await saveSimilarGroupOperations(grouping.id, processed);
+      await callApi("/api/search/shared-groups", {
+        id: grouping.id,
+        operations: processed.map(({ path, operationStatus }) => ({ path, operationStatus })),
+      });
     } catch (error) {
       showStatus(`類似グループの操作結果を保存できません: ${error.message}`, true);
     }
   }
-  if (!isActive && location.hash !== SIMILAR_GROUPS_HASH) await loadView();
+  if (!isActive && !isSimilarGroupsHash()) await loadView();
 }
 
 // 関数: ソートや表示に使う共有フォルダー名を初回だけ読む。
 async function loadRootNames() {
   if (state.rootNames.length) return;
-  const roots = await callApi("/api/list?path=");
-  state.rootNames = roots.entries.map((entry) => entry.name);
+  const roots = await callApi("/api/roots");
+  state.rootNames = roots.names;
 }
 
 // 関数: 現在の表示（階層または★一覧）を読み込んで描画する。
-async function loadView() {
+async function loadView({ background = false } = {}) {
+  const version = ++viewLoadVersion;
+  const hash = location.hash;
+  const isCurrent = () => version === viewLoadVersion && location.hash === hash;
   closeRowMenu();
-  if (location.hash === SIMILAR_GROUPS_HASH) {
-    if (pendingSimilarGroups || !state.similarGroups) await loadSimilarGroupsView();
-    else await refreshSimilarGroups(state.similarGroups);
+  const currentHash = parseHash();
+  if (currentHash.mode !== "tags") {
+    try {
+      await refreshTags();
+    } catch (error) {
+      if (isCurrent()) showStatus(error.message, true);
+    }
+    if (!isCurrent()) return;
+  }
+  if (isSimilarGroupsHash()) {
+    await loadSimilarGroupsView(hash, isCurrent);
     return;
   }
-  pendingSimilarGroups = null;
   state.similarGroups = null;
-  const { mode, path, search, starLevel } = parseHash();
+  const { mode, path, search, starLevel, tagFilters, tagScope, allScope, sharedSearchId = null } = currentHash;
+  const read = (url) => callApi(url, undefined, { background });
+  let shared = null;
   try {
     await loadRootNames();
     let data;
-    if (mode === "stars") data = { ...(await callApi(`/api/stars?level=${starLevel}`)), path };
-    else if (mode === "all") data = { ...(await callApi("/api/all")), path };
+    if (sharedSearchId !== null) {
+      shared = await read(`/api/search/shared-results?${new URLSearchParams({ id: sharedSearchId })}`);
+      if (shared.mode !== mode) throw new Error("検索結果の共有URLが不正です");
+      data = { entries: shared.nameEntries, truncated: shared.nameTruncated, path };
+    } else if (mode === "tags") data = { ...(await refreshTags(tagFilters, null, tagScope)), path };
+    else if (mode === "stars") data = { ...(await read(`/api/stars?level=${starLevel}`)), path };
+    else if (mode === "all") {
+      const query = allScope ? `?${new URLSearchParams({ scope: allScope })}` : "";
+      data = { ...(await read(`/api/all${query}`)), path };
+    }
     else if (mode === "search") {
       const params = new URLSearchParams({ q: search.q, scope: search.scope });
-      data = { ...(await callApi(`/api/search/name?${params}`)), path };
+      data = { ...(await read(`/api/search/name?${params}`)), path };
     } else if (mode === "similar") data = { entries: [], path };
-    else data = await callApi(`/api/list?path=${encodeURIComponent(path)}`);
-    if (mode !== state.mode || path !== state.path) {
+    else data = await read(`/api/list?path=${encodeURIComponent(path)}`);
+    if (!isCurrent()) return;
+    const changedView = mode !== state.mode || path !== state.path;
+    if (changedView) {
       state.checked.clear();
       state.anchor = "";
       state.highlight = ""; // 別のフォルダーへ移ったら強調は消す
@@ -1570,14 +1584,16 @@ async function loadView() {
     state.mode = mode;
     state.path = data.path;
     if (mode === "stars") state.starLevel = starLevel;
+    if (mode === "all") state.allScope = allScope;
     if (isSearchMode(mode)) {
       state.search = search;
       // 選んだ検索先と、検索前に開いていたフォルダーを区別する。
-      state.lastFolderPath = history.state?.searchOriginFolder ?? (state.lastFolderPath || search.scope);
+      state.lastFolderPath = shared?.originFolder ?? history.state?.searchOriginFolder ?? (state.lastFolderPath || search.scope);
       state.nameEntries = data.entries;
       state.nameTruncated = Boolean(data.truncated);
-      state.contentEntries = [];
-      state.contentStatus = "loading";
+      state.contentEntries = shared?.contentEntries ?? [];
+      state.contentStatus = shared?.contentStatus ?? "loading";
+      if (shared && changedView) restoreSearchPresentation(hash, shared);
       state.entries = searchTabEntries();
     } else {
       state.entries = data.entries;
@@ -1591,16 +1607,18 @@ async function loadView() {
     // 件数は出さず、★を読めないときだけ知らせる。
     if (data.star_error) showStatus(`★を読み込めません: ${data.star_error}`, true);
   } catch (error) {
+    if (!isCurrent()) return;
     state.mode = mode;
     state.path = path;
     state.entries = [];
     state.checked.clear();
     if (isSearchMode(mode)) {
-      state.search = search;
+      state.search = sharedSearchId === null ? search : { ...search, shareUnavailable: true };
       state.nameEntries = [];
+      state.nameTruncated = false;
       state.contentEntries = [];
       // ファイル名検索に失敗しても、内容検索は続ける。
-      state.contentStatus = "loading";
+      state.contentStatus = sharedSearchId === null ? "loading" : "error";
     }
     showStatus(error.message, true);
   }
@@ -1608,7 +1626,73 @@ async function loadView() {
   renderSearchTabs();
   renderTable();
   syncTreeAfterLoad();
-  if (isSearchMode(mode)) loadContentResults();
+  if (isSearchMode(mode) && sharedSearchId === null) {
+    const pending = completeSearch(isCurrent);
+    pendingContentResults = pending;
+    pending.finally(() => {
+      if (pendingContentResults === pending) pendingContentResults = null;
+    });
+  }
+}
+
+// 関数: URLに表示設定があれば、保存時のタブと並べ替えに優先して適用する。
+function restoreSearchPresentation(hash, saved) {
+  const params = new URLSearchParams(hash.slice(hash.indexOf("?") + 1));
+  const tab = params.get("tab");
+  const [key, direction] = (params.get("order") || "").split(".");
+  state.searchTab = SEARCH_TABS.includes(tab) ? tab : saved.tab;
+  state.searchSorted = saved.sorted;
+  state.sort = saved.sort;
+  if (SEARCH_SORT_KEYS.includes(key) && ["asc", "desc"].includes(direction)) {
+    state.searchSorted = true;
+    state.sort = { key, direction };
+  }
+}
+
+// 関数: サーバーに保存する検索結果と現在の表示設定をまとめる。
+function searchSnapshot() {
+  return {
+    mode: state.mode,
+    nameEntries: state.nameEntries,
+    contentEntries: state.contentEntries,
+    contentStatus: state.contentStatus,
+    nameTruncated: state.nameTruncated,
+    originFolder: state.lastFolderPath,
+    tab: state.searchTab,
+    sorted: state.searchSorted,
+    sort: state.sort,
+  };
+}
+
+// 関数: 一覧の履歴を増やさず、検索結果のIDと表示設定をURLへ反映する。
+function setSavedSearchUrl(id = parseHash().sharedSearchId) {
+  if (!id || state.path !== location.hash) return;
+  const prefix = state.mode === "search" ? SEARCH_HASH : SIMILAR_HASH;
+  const params = new URLSearchParams(location.hash.slice(prefix.length));
+  params.set("id", id);
+  params.delete("share");
+  if (params.has("result")) {
+    params.delete("result");
+    params.set("reference", "1");
+  }
+  params.set("tab", state.searchTab);
+  if (state.searchSorted) params.set("order", `${state.sort.key}.${state.sort.direction}`);
+  const hash = prefix + params.toString();
+  history.replaceState(history.state, "", hash);
+  if (searchDraftHash === state.path) searchDraftHash = hash;
+  state.path = hash;
+  saveLastView();
+}
+
+// 関数: 初回検索が完了してからサーバーに保存し、保存した結果へのURLに切り替える。
+async function completeSearch(isCurrent) {
+  if (!(await loadContentResults()) || !isCurrent()) return;
+  try {
+    const { id } = await callApi("/api/search/shared-results", searchSnapshot());
+    if (isCurrent()) setSavedSearchUrl(id);
+  } catch (error) {
+    if (isCurrent()) showStatus(`検索結果を保存できません: ${error.message}`, true);
+  }
 }
 
 // 関数: 今のタブに出す検索結果を返す。「すべて」は同じ項目を1行にまとめる（ファイル名一致に内容一致の情報を足す）。
@@ -1631,13 +1715,11 @@ async function loadContentResults() {
   const viewPath = state.path;
   const { q, scope, path, result } = state.search;
   if (result) {
-    const saved = referenceSearchSnapshot(result);
-    state.contentStatus = saved ? "done" : "error";
-    state.contentEntries = saved?.entries ?? [];
+    state.contentStatus = "error";
+    state.contentEntries = [];
     refreshSearchEntries();
-    if (!saved) showStatus("検索の見本を指定し直してください", true);
-    else if (!saved.entries.length) showStatus("一致する項目はありません");
-    return;
+    showStatus("このリンクに保存された検索結果がありません。検索の見本を指定し直してください", true);
+    return false;
   }
   const url =
     state.mode === "search"
@@ -1655,7 +1737,7 @@ async function loadContentResults() {
   } catch (error) {
     errorMessage = error.message;
   }
-  if (token !== state.searchToken || state.path !== viewPath || state.similarGroups !== null) return;
+  if (token !== state.searchToken || state.path !== viewPath || location.hash !== viewPath || state.similarGroups !== null) return false;
   if (errorMessage) {
     state.contentStatus = "error";
     showStatus(errorMessage, true);
@@ -1667,6 +1749,7 @@ async function loadContentResults() {
   if (!state.nameEntries.length && !state.contentEntries.length && !errorMessage) {
     showStatus("一致する項目はありません");
   }
+  return true;
 }
 
 // 関数: タブ・結果の変化を一覧へ反映する（描いた行数は保つ）。
@@ -1864,7 +1947,12 @@ async function renameEntry(entry) {
   if (answer !== "ok" || !newName || newName === entry.name) return;
   try {
     const data = await callApi("/api/rename", { path: entry.path, name: newName });
-    renameReferenceEntry(entry.path, data.path);
+    let searchError = "";
+    try {
+      await renameReferenceEntry(entry.path, data.path);
+    } catch (error) {
+      searchError = error.message;
+    }
     // チェックと宛先のパスを新しい名前へ置き換える。
     state.checked = new Set([...state.checked].map((path) => replacePathPrefix(path, entry.path, data.path)));
     followDestination(entry.path, data.path);
@@ -1880,7 +1968,8 @@ async function renameEntry(entry) {
       renderTree();
       await loadView();
     }
-    showStatus(`「${entry.name}」を「${newName}」に変更しました`);
+    const message = `「${entry.name}」を「${newName}」に変更しました`;
+    showStatus(searchError ? `${message}。検索結果を保存できません: ${searchError}` : message, Boolean(searchError));
   } catch (error) {
     showStatus(error.message, true);
   }
@@ -1908,6 +1997,7 @@ function openRowMenu(entry, anchor) {
   state.menuEntry = entry;
   const isRoot = Boolean(entry.is_root);
   elements.rowMenu.querySelector('[data-action="delete"]').disabled = isRoot;
+  elements.rowMenu.querySelector('[data-action="tags"]').closest("li").hidden = entry.is_dir;
   elements.rowMenu.querySelector('[data-action="rename"]').disabled = isRoot;
   // 宛先が未指定ならコピー・移動できない。共有フォルダー自体は移動できない。
   // 長押し・右クリック（宛先の履歴）を受けるため disabled にせず、薄く見せるだけにする。
@@ -1916,6 +2006,8 @@ function openRowMenu(entry, anchor) {
   // 似たものを検索は内容を登録できる種類のファイルだけ。所在フォルダーを開くは検索結果・★一覧だけ。
   const extension = entry.name.split(".").pop().toLowerCase();
   elements.rowMenu.querySelector('[data-action="similar"]').closest("li").hidden =
+    entry.is_dir || !SIMILAR_EXTENSIONS.includes(extension);
+  elements.rowMenu.querySelector('[data-action="event-reference"]').closest("li").hidden =
     entry.is_dir || !SIMILAR_EXTENSIONS.includes(extension);
   elements.rowMenu.querySelector('[data-action="locate"]').closest("li").hidden = state.mode === "folder" && state.similarGroups === null;
   // フォルダーの追加はフォルダーだけ。Windowsで開くはフォルダー・ファイルとも（ファイルは選んだ状態で所在フォルダーを開く）。
@@ -1968,6 +2060,8 @@ elements.rowMenu.addEventListener("click", (event) => {
   if (!button || button.disabled || isSoftDisabled(button) || !state.menuEntry) return;
   const entry = state.menuEntry;
   closeRowMenu();
+  if (button.dataset.action === "tags") openTagMenu(entry);
+  if (button.dataset.action === "event-reference") openEventTrimmer(entry.path);
   if (button.dataset.action === "copy") transferEntries([entry.path], "copy");
   if (button.dataset.action === "move") transferEntries([entry.path], "move");
   if (button.dataset.action === "delete") deleteEntries([entry.path]);
@@ -2159,10 +2253,12 @@ const SEARCH_FOLDER_HISTORY_KEY = "explorer-search-folder-history";
 let searchFolder = "";
 let searchReferencePath = "";
 let searchFiles = [];
+// 状態: 選んだカギ見本と、一覧の読み込み順。
+let searchKeyPaths = new Set();
+let searchKeyVersion = 0;
 let searchDraftReady = false;
 let searchDraftHash = "";
 let referenceRequest = null;
-let latestReferenceSearch = null;
 
 // 関数: 検索先の履歴を新しい順で読む。
 function loadSearchFolderHistory() {
@@ -2187,7 +2283,8 @@ function saveSearchDraft() {
     q: elements.searchInput.value,
     scope: searchFolder,
     path: searchReferencePath,
-    useKeys: elements.searchUseKeys.checked,
+    keyPaths: [...searchKeyPaths],
+    keyEnabled: elements.searchKeyEnabled.checked,
     threshold: elements.searchThreshold.value,
     advanced: elements.searchAdvanced.open,
     hash: searchDraftHash,
@@ -2206,53 +2303,34 @@ function restoreSearchDraft() {
   const scope = typeof saved?.scope === "string" ? saved.scope : saved?.all ? "" : state.lastFolderPath;
   setSearchFolder(scope);
   searchReferencePath = typeof saved?.path === "string" ? saved.path : "";
-  elements.searchUseKeys.checked = saved?.useKeys === true;
+  searchKeyPaths = new Set(Array.isArray(saved?.keyPaths) ? saved.keyPaths.filter((path) => typeof path === "string") : []);
+  elements.searchKeyEnabled.checked = saved?.keyEnabled === true;
   elements.searchThreshold.value = typeof saved?.threshold === "string" ? saved.threshold : String(loadSimilarityThreshold());
   elements.searchAdvanced.open = saved?.advanced === true;
   searchDraftHash = saved?.hash ?? "";
   searchDraftReady = true;
 }
 
-// 関数: 検索に入る前のフォルダーと、一時アップロードで得た結果を履歴に記録する。
-function navigateSearch(hash, snapshot = null) {
+// 関数: 検索に入る前のフォルダーを履歴に記録する。
+function navigateSearch(hash) {
   if (location.hash === hash) {
     loadView();
     return;
   }
   const origin = state.lastFolderPath;
   location.hash = hash;
-  if (snapshot) latestReferenceSearch = snapshot;
-  try {
-    history.replaceState({ ...history.state, searchOriginFolder: origin, referenceSearch: snapshot }, "");
-  } catch (error) {
-    showStatus(`検索結果を履歴に保存できません: ${error.message}`, true);
-  }
+  history.replaceState({ ...history.state, searchOriginFolder: origin }, "");
 }
 
-// 関数: 見本の実ファイルではなく、その検索で返った一覧だけを履歴から復元する。
-function referenceSearchSnapshot(result) {
-  if (latestReferenceSearch?.id === result) return latestReferenceSearch;
-  const saved = history.state?.referenceSearch;
-  return saved?.id === result ? saved : null;
-}
-
-// 関数: 操作で変わった見本検索の一覧だけを履歴に反映する。
-function updateReferenceEntries(update) {
-  if (state.mode !== "similar" || state.path !== location.hash || !state.search.result) return;
-  const saved = referenceSearchSnapshot(state.search.result);
-  if (!saved) return;
-  latestReferenceSearch = { ...saved, entries: update(saved.entries) };
-  try {
-    history.replaceState({ ...history.state, referenceSearch: latestReferenceSearch }, "");
-  } catch (error) {
-    showStatus(`検索結果を履歴に保存できません: ${error.message}`, true);
-  }
-}
-
-// 関数: 見本検索結果で名前を変えた行に、新しい名前とパスを反映する。
-function renameReferenceEntry(oldPath, newPath) {
-  updateReferenceEntries((entries) => entries.map((entry) => entry.path === oldPath
-    ? { ...entry, path: newPath, name: lastName(newPath), location: parentPath(newPath) } : entry));
+// 関数: 名前を変更した見本検索の行を、更新後の結果としてサーバーに保存する。
+async function renameReferenceEntry(oldPath, newPath) {
+  const hash = location.hash;
+  if (state.mode !== "similar" || state.path !== hash || !state.search.result || !parseHash().sharedSearchId
+      || !state.contentEntries.some((entry) => entry.path === oldPath)) return;
+  const contentEntries = state.contentEntries.map((entry) => entry.path === oldPath
+    ? { ...entry, path: newPath, name: lastName(newPath), location: parentPath(newPath) } : entry);
+  const { id } = await callApi("/api/search/shared-results", { ...searchSnapshot(), contentEntries });
+  if (location.hash === hash) setSavedSearchUrl(id);
 }
 
 // 関数: 検索先の名前をボタンに出す。空のパスは共有フォルダーのルート。
@@ -2264,23 +2342,88 @@ function setSearchFolder(path) {
   elements.searchScope.setAttribute("aria-label", elements.searchScope.title);
 }
 
+// 関数: ファイルやカギを指定した見本検索かどうかを判定する。
+function hasSearchReference() {
+  return Boolean(searchReferencePath || searchFiles.length || (usesSearchKeys() && searchKeyPaths.size));
+}
+
+// 関数: チェックが有効な間だけ選択済みのカギ見本を使う。
+function usesSearchKeys() {
+  return elements.searchKeyEnabled.checked && !elements.searchKeyEnabled.disabled;
+}
+
+// 関数: 見本があるときだけ、類似度のしきい値を編集できるようにする。
+function updateSearchThreshold() {
+  elements.searchThreshold.disabled = !hasSearchReference();
+}
+
+// 関数: 上の見本一覧とサムネイルの選択表示を同じパスで同期する。
+function syncSearchKeyTiles() {
+  for (const tile of elements.searchKeyList.children) {
+    const selected = !tile.disabled && (searchKeyPaths.has(tile.dataset.path) || searchReferencePath === tile.dataset.path);
+    tile.setAttribute("aria-pressed", String(selected));
+  }
+}
+
+// 関数: 台帳に残るカギ付きファイルを表示し、外れたタグの選択を解除する。
+function renderSearchKeyList(entries) {
+  const tiles = entries.map((entry) => {
+    const tile = document.createElement("button");
+    tile.type = "button";
+    tile.className = "search-key-tile";
+    tile.dataset.path = entry.path;
+    const extension = entry.name.split(".").pop().toLowerCase();
+    tile.disabled = !SIMILAR_EXTENSIONS.includes(extension);
+    tile.title = tile.disabled ? `${entry.name}（見本に使えない種類）` : displayLocation(entry.path);
+    const name = document.createElement("span");
+    name.textContent = entry.name;
+    tile.append(thumbImage(entry, { standalone: true }) || fileTypeIcon(entry, "search-key-file-icon"), name);
+    tile.addEventListener("click", () => {
+      if (searchKeyPaths.has(entry.path) || searchReferencePath === entry.path) {
+        searchKeyPaths.delete(entry.path);
+        if (searchReferencePath === entry.path) searchReferencePath = "";
+      } else {
+        searchKeyPaths.add(entry.path);
+      }
+      renderSearchFiles();
+    });
+    return tile;
+  });
+  const available = new Set(tiles.filter((tile) => !tile.disabled).map((tile) => tile.dataset.path));
+  searchKeyPaths = new Set([...searchKeyPaths].filter((path) => available.has(path)));
+  elements.searchKeyList.replaceChildren(...tiles);
+  elements.searchKeyEnabled.disabled = tiles.length === 0;
+  if (!tiles.length) elements.searchKeyEnabled.checked = false;
+  renderSearchFiles();
+}
+
 // 関数: 見本を一覧に並べ、個別に取り除けるようにする。
 function renderSearchFiles() {
   const files = searchFiles.map((file) => ({ name: file.name, remove: () => {
     searchFiles = searchFiles.filter((item) => item !== file);
   } }));
-  if (searchReferencePath) files.unshift({ name: lastName(searchReferencePath), remove: () => { searchReferencePath = ""; } });
+  const keyPaths = usesSearchKeys() ? [...searchKeyPaths] : [];
+  const paths = new Set([searchReferencePath, ...keyPaths].filter(Boolean));
+  files.unshift(...Array.from(paths, (path) => ({ name: lastName(path), remove: () => {
+    if (usesSearchKeys()) searchKeyPaths.delete(path);
+    if (searchReferencePath === path) searchReferencePath = "";
+  } })));
   elements.searchFilesList.replaceChildren(...files.map(({ name, remove }) => {
     const item = document.createElement("li");
+    const label = document.createElement("span");
+    label.textContent = name;
     const button = document.createElement("button");
     button.type = "button";
-    button.textContent = "外す";
+    button.textContent = "✖";
     button.setAttribute("aria-label", `見本から ${name} を外す`);
     button.addEventListener("click", () => { remove(); renderSearchFiles(); });
-    item.append(name, button);
+    item.append(label, button);
     return item;
   }));
   elements.searchFilesList.hidden = files.length === 0;
+  elements.searchKeyList.hidden = !usesSearchKeys();
+  syncSearchKeyTiles();
+  updateSearchThreshold();
 }
 
 // 関数: ファイル選択・ドロップで渡された見本を今回の一覧に足す。
@@ -2305,10 +2448,16 @@ function openSearchDialog() {
   }
   searchDraftHash = location.hash;
   elements.searchProgress.hidden = true;
+  const keyVersion = ++searchKeyVersion;
   renderSearchFiles();
   elements.searchDialog.showModal();
   elements.searchInput.focus();
   elements.searchInput.select();
+  fetchTags([`legacy-${SEARCH_KEY_LEVEL}`]).then(({ entries }) => {
+    if (elements.searchDialog.open && searchKeyVersion === keyVersion) renderSearchKeyList(entries);
+  }).catch((error) => {
+    if (elements.searchDialog.open && searchKeyVersion === keyVersion) showStatus(error.message, true);
+  });
 }
 
 // イベント: 上部の虫眼鏡で検索のモーダルを開く。✖では何もせず閉じる。
@@ -2327,6 +2476,7 @@ window.addEventListener("pagehide", () => {
   if (elements.searchDialog.open) saveSearchDraft();
 });
 elements.searchFilesButton.addEventListener("click", () => elements.searchFilesInput.click());
+elements.searchKeyEnabled.addEventListener("change", renderSearchFiles);
 elements.searchFilesInput.addEventListener("change", () => {
   addSearchFiles(elements.searchFilesInput.files);
   elements.searchFilesInput.value = "";
@@ -2363,10 +2513,9 @@ elements.searchForm.addEventListener("submit", async (event) => {
   const q = elements.searchInput.value.trim();
   const scope = searchFolder;
   const path = searchReferencePath;
-  const useKeys = elements.searchUseKeys.checked;
-  if (!path && !useKeys && !searchFiles.length) {
-    if (!q) return;
-    const hash = searchHash(q, scope);
+  if (!hasSearchReference()) {
+    const all = scope ? `${ALL_HASH}?${new URLSearchParams({ scope })}` : ALL_HASH;
+    const hash = q ? searchHash(q, scope) : all;
     searchDraftHash = hash;
     rememberSearchFolder(scope);
     elements.searchDialog.close();
@@ -2382,7 +2531,8 @@ elements.searchForm.addEventListener("submit", async (event) => {
     return;
   }
   const form = new FormData();
-  form.append("options", JSON.stringify({ q, scope, path, use_keys: useKeys, threshold }));
+  const keyPaths = usesSearchKeys() ? [...searchKeyPaths] : [];
+  form.append("options", JSON.stringify({ q, scope, path, key_paths: keyPaths, threshold }));
   for (const file of searchFiles) form.append("files", file);
   const request = new AbortController();
   referenceRequest = request;
@@ -2394,12 +2544,23 @@ elements.searchForm.addEventListener("submit", async (event) => {
     const data = await response.json();
     if (!response.ok) throw new Error(data.error || `通信エラー (${response.status})`);
     if (request.signal.aborted || !elements.searchDialog.open) return;
-    const id = crypto.getRandomValues(new Uint32Array(4)).join("-");
-    const hash = SIMILAR_HASH + new URLSearchParams({ scope, q, path, result: id });
+    const { id } = await callApi("/api/search/shared-results", {
+      mode: "similar",
+      nameEntries: [],
+      contentEntries: data.entries,
+      contentStatus: "done",
+      nameTruncated: false,
+      originFolder: state.lastFolderPath,
+      tab: "content",
+      sorted: false,
+      sort: state.mode === "stars" ? DEFAULT_SORT.name : state.sort,
+    });
+    if (request.signal.aborted || !elements.searchDialog.open) return;
+    const hash = SIMILAR_HASH + new URLSearchParams({ scope, q, path, reference: "1", id });
     searchDraftHash = hash;
     rememberSearchFolder(scope);
     elements.searchDialog.close();
-    navigateSearch(hash, { id, entries: data.entries });
+    navigateSearch(hash);
   } catch (error) {
     if (!request.signal.aborted) elements.searchProgress.textContent = error.message;
   } finally {
@@ -2410,26 +2571,31 @@ elements.searchForm.addEventListener("submit", async (event) => {
   }
 });
 
-// イベント: 検索先の選択をツリー、このフォルダー、最近の検索先の順に出す。
-elements.searchScope.addEventListener("click", (event) => {
+// 関数: 共通のフォルダー選択をツリー、このフォルダー、ルート、履歴の順に出す。
+function openSearchScopeMenu(event, button, host, selected, select) {
   event.stopPropagation();
-  if (!elements.destMenu.hidden && elements.searchDialog.contains(elements.destMenu)) {
+  if (!elements.destMenu.hidden && host.contains(elements.destMenu)) {
     closeDestMenu();
     return;
   }
   const current = state.lastFolderPath;
   const items = [
     { label: "フォルダーから選ぶ…", content: iconLabel("folder_open", "フォルダーから選ぶ…"),
-      run: () => openFolderPicker("検索先を選ぶ", null, setSearchFolder) },
-    { label: "このフォルダー", pressed: searchFolder === current, run: () => setSearchFolder(current) },
-    ...loadSearchFolderHistory().filter((path) => path !== current).map((path) => ({
-      label: path ? displayLocation(path) : "ルート（全共有フォルダー）",
-      pressed: path === searchFolder,
-      run: () => setSearchFolder(path),
+      run: () => openFolderPicker("検索先を選ぶ", null, select) },
+    { label: "このフォルダー", pressed: Boolean(current) && selected === current, run: () => select(current) },
+    { label: "ルート（全共有フォルダー）", pressed: selected === "", run: () => select("") },
+    ...loadSearchFolderHistory().filter((path) => path && path !== current).map((path) => ({
+      label: displayLocation(path),
+      pressed: path === selected,
+      run: () => select(path),
     })),
   ];
-  const rect = elements.searchScope.getBoundingClientRect();
-  openDestMenu(items, rect.left, rect.bottom + 6, { host: elements.searchDialog });
+  const rect = button.getBoundingClientRect();
+  openDestMenu(items, rect.left, rect.bottom + 6, { host });
+}
+
+elements.searchScope.addEventListener("click", (event) => {
+  openSearchScopeMenu(event, elements.searchScope, elements.searchDialog, searchFolder, setSearchFolder);
 });
 
 // イベント: 検索結果のタブを切り替える。
@@ -2437,17 +2603,11 @@ elements.searchTabs.addEventListener("click", (event) => {
   const button = event.target.closest("button[data-tab]");
   if (!button || !SEARCH_TABS.includes(button.dataset.tab) || button.dataset.tab === state.searchTab) return;
   state.searchTab = button.dataset.tab;
+  setSavedSearchUrl();
   state.renderLimit = 0;
   refreshSearchEntries();
 });
 
-// イベント: メニュー外のクリックやEscで閉じる。
-document.addEventListener("click", (event) => {
-  if (!elements.rowMenu.hidden && !elements.rowMenu.contains(event.target)) closeRowMenu();
-});
-document.addEventListener("keydown", (event) => {
-  if (event.key === "Escape") closeRowMenu();
-});
 window.addEventListener("scroll", closeRowMenu, { passive: true });
 
 // イベント: 上部メニュー。
@@ -2488,10 +2648,8 @@ elements.destinationButton.addEventListener("click", () => {
 });
 // 関数: 宛先メニュー（履歴・サイドバーの右クリック共通）に項目を並べて、指定の位置に出す。
 // itemsは { label, pressed, disabled, run } の配列。
-// options.gridなら上部★メニューと同じ4列のマス目にする（item.className・item.contentで見た目を変えられる）。
 function openDestMenu(items, x, y, options = {}) {
   const menu = elements.destMenu;
-  menu.classList.toggle("star-grid", Boolean(options.grid));
   menu.replaceChildren(
     ...items.map((item) => {
       const button = document.createElement("button");
@@ -2519,7 +2677,7 @@ function openDestMenu(items, x, y, options = {}) {
   // 縦一列のときは10件分の高さまでにし、残りはメニューの中でスクロールする（画面の高さも超えない）。
   menu.style.maxHeight = "";
   menu.scrollTop = 0;
-  if (!options.grid && menu.children.length > DEST_MENU_VISIBLE) {
+  if (menu.children.length > DEST_MENU_VISIBLE) {
     const limit = menu.children[DEST_MENU_VISIBLE].offsetTop;
     menu.style.maxHeight = `min(${limit}px, calc(100vh - 16px))`;
   }
@@ -2535,48 +2693,24 @@ function closeDestMenu() {
 }
 
 // 状態: ポップアップメニューを外側のタップで閉じたとき、そのタップの続きを捨てているか。
-let destMenuSwallowing = false;
-
-// 定数: ファイルに付けられる★・★1〜★10・カギと、解除する☆。
-const STAR_LEVEL_CHOICES = [...Array(MAX_STAR_LEVEL + 1).keys(), SEARCH_KEY_LEVEL, null];
-
-// 関数: ★の段階を選ぶメニューを、押したボタンの下（無ければ画面中央）に出す。選んだら設定してafterを呼ぶ。
-function openStarMenu(entry, anchor, after) {
-  const current = starLevelOf(entry);
-  const items = STAR_LEVEL_CHOICES.map((level) => ({
-    label: level === null ? "☆（解除）" : level === SEARCH_KEY_LEVEL ? "🗝️（検索の見本）" : starLevelText(level),
-    className: "star-level-choice",
-    content: level === null ? document.createTextNode("☆") : starSymbol(level),
-    pressed: level === current,
-    run: async () => {
-      if (level === starLevelOf(entry)) return;
-      try {
-        await setStarLevel(entry, level);
-      } catch (error) {
-        showStatus(error.message, true);
-        // プレビュー・ビュワー表示中は下の表示が見えないので知らせる。
-        if (overlayEntry || comicState.entry) alert(error.message);
-      }
-      after?.();
-    },
-  }));
-  // 開いたクリックが外側のクリックとして閉じないよう、そのクリックの処理が済んでから開く。
-  setTimeout(() => {
-    const rect = anchor?.getBoundingClientRect();
-    if (rect && rect.width) openDestMenu(items, rect.left, rect.bottom + 6, { grid: true });
-    else openDestMenu(items, window.innerWidth / 2 - 110, window.innerHeight / 4, { grid: true });
-  });
-}
+let popupDismissal = false;
 
 // 関数: 開いているポップアップメニューと閉じる関数の組を返す（外側に触れたら閉じる対象）。
 function openPopups() {
   return [
     [elements.destMenu, closeDestMenu],
     [elements.bookmarkMenu, closeBookmarkMenu],
-    [elements.starLevelMenu, closeStarLevelMenu],
     [elements.toolMenu, () => setToolMenuOpen(false)],
     [elements.rowMenu, closeRowMenu],
   ].filter(([menu]) => !menu.hidden);
+}
+
+// 関数: メニューの外側なら、開いているメニューをまとめて閉じる。
+function dismissPopupsOutside(target) {
+  const popups = openPopups();
+  if (!popups.length || popups.some(([menu]) => menu.contains(target))) return false;
+  popups.forEach(([, close]) => close());
+  return true;
 }
 
 // イベント: ポップアップメニューの外側に触れたら、閉じるだけにする（下の一覧・ボタン・ページめくりなどに渡さない）。
@@ -2584,34 +2718,42 @@ function openPopups() {
 window.addEventListener(
   "pointerdown",
   (event) => {
-    destMenuSwallowing = false;
-    const popups = openPopups();
-    if (popups.length === 0 || popups.some(([menu]) => menu.contains(event.target))) return;
-    popups.forEach(([, close]) => close());
-    destMenuSwallowing = true;
-    event.stopPropagation();
+    popupDismissal = dismissPopupsOutside(event.target);
+    if (!popupDismissal) return;
+    event.preventDefault();
+    event.stopImmediatePropagation();
   },
   true,
 );
-for (const type of ["pointerup", "mouseup", "touchend"]) {
+// 閉じたタップに続くイベントも止め、背後の長押しやクリックを発火させない。
+for (const type of ["pointerup", "mousedown", "mouseup", "touchstart", "touchend"]) {
   window.addEventListener(
     type,
     (event) => {
-      if (destMenuSwallowing) event.stopPropagation();
+      if (popupDismissal) event.stopImmediatePropagation();
     },
     true,
   );
 }
-window.addEventListener(
-  "click",
-  (event) => {
-    if (!destMenuSwallowing) return;
-    destMenuSwallowing = false;
+window.addEventListener("pointercancel", () => { popupDismissal = false; }, true);
+for (const type of ["click", "auxclick", "contextmenu"]) {
+  window.addEventListener(type, (event) => {
+    if (!popupDismissal && !dismissPopupsOutside(event.target)) return;
+    if (type !== "contextmenu") popupDismissal = false;
     event.preventDefault();
-    event.stopPropagation();
-  },
-  true,
-);
+    event.stopImmediatePropagation();
+  }, true);
+}
+
+// イベント: Escでメニューを閉じ、同じキーを背後の画面へ渡さない。
+window.addEventListener("keydown", (event) => {
+  if (event.key !== "Escape" || event.isComposing) return;
+  const popups = openPopups();
+  if (!popups.length) return;
+  popups.forEach(([, close]) => close());
+  event.preventDefault();
+  event.stopImmediatePropagation();
+}, true);
 
 // 関数: 履歴から選んだフォルダーがあるか確かめて宛先にする。無ければ履歴から外す。宛先にできたらtrue。
 async function chooseDestinationFromHistory(path) {
@@ -2674,13 +2816,6 @@ function openTransferDestinations(anchor, mode, afterChosen) {
 // イベント: 旗の長押し（スマホ）・右クリック（PC）で宛先の履歴を出す（旗が薄いときも出す）。
 attachSecondaryPress(elements.destinationButton, (button) => openDestinationHistory(button));
 
-// イベント: 宛先メニューの外のクリック・Esc・スクロールで閉じる。
-document.addEventListener("click", (event) => {
-  if (!elements.destMenu.hidden && !elements.destMenu.contains(event.target)) closeDestMenu();
-});
-document.addEventListener("keydown", (event) => {
-  if (event.key === "Escape") closeDestMenu();
-});
 window.addEventListener("scroll", closeDestMenu, { passive: true });
 
 // 関数: 今いるフォルダーを確認のうえ中身ごと削除し、親フォルダーへ移る。共有フォルダー自体・最上位・★/ALL/検索では削除しない。
@@ -2736,77 +2871,6 @@ attachSecondaryPress(elements.deleteButton, () => deleteCurrentFolder());
 elements.deleteButton.addEventListener("click", () => {
   if (!isSoftDisabled(elements.deleteButton)) deleteEntries([...state.checked]);
 });
-elements.starListButton.addEventListener("click", (event) => {
-  // ★・1〜10・ALLの選択を出す（もう一度押すと閉じる）。
-  event.stopPropagation();
-  if (elements.starLevelMenu.hidden) openStarLevelMenu();
-  else closeStarLevelMenu();
-});
-
-// 定数: 上部★メニューの選択肢（★・1〜10・カギ・全ファイル）。
-const STAR_MENU_CHOICES = [...Array(MAX_STAR_LEVEL + 1).keys(), SEARCH_KEY_LEVEL, "all"];
-
-// 関数: ★メニューを作る（初回のみ）。
-function buildStarLevelMenu() {
-  for (const choice of STAR_MENU_CHOICES) {
-    const button = document.createElement("button");
-    button.type = "button";
-    button.className = "star-level-choice";
-    button.setAttribute("role", "menuitem");
-    button.dataset.choice = String(choice);
-    const label = choice === "all" ? "ALL（全ファイル）" : `${starLevelText(choice)}一覧`;
-    button.title = label;
-    button.setAttribute("aria-label", label);
-    if (choice === "all") button.textContent = "ALL";
-    else button.append(starSymbol(choice));
-    elements.starLevelMenu.append(button);
-  }
-}
-
-// 関数: ★メニューを★ボタンの下に出す。表示中の一覧の選択肢は押された状態にする。
-function openStarLevelMenu() {
-  const current = state.mode === "all" ? "all" : state.mode === "stars" ? String(state.starLevel) : "";
-  for (const button of elements.starLevelMenu.querySelectorAll("button")) {
-    button.setAttribute("aria-pressed", String(button.dataset.choice === current));
-  }
-  const menu = elements.starLevelMenu;
-  menu.hidden = false;
-  const rect = elements.starListButton.getBoundingClientRect();
-  const width = menu.offsetWidth;
-  menu.style.top = `${rect.bottom + 6}px`;
-  menu.style.left = `${Math.max(8, Math.min(rect.left, window.innerWidth - width - 8))}px`;
-}
-
-// 関数: ★メニューを閉じる。
-function closeStarLevelMenu() {
-  elements.starLevelMenu.hidden = true;
-}
-
-buildStarLevelMenu();
-elements.starLevelMenu.addEventListener("click", (event) => {
-  event.stopPropagation();
-  const button = event.target.closest("button[data-choice]");
-  if (!button) return;
-  closeStarLevelMenu();
-  const choice = button.dataset.choice;
-  const folder = history.state?.starFolderPath ?? state.lastFolderPath;
-  if (state.mode === "stars" && choice === String(state.starLevel)) {
-    location.hash = pathToHash(folder);
-    return;
-  }
-  const hash = choice === "all" ? ALL_HASH : starsHash(Number(choice));
-  if (location.hash === hash) return;
-  location.hash = hash;
-  // ★一覧を再読み込みしても、絞り込みを解除したときの戻り先を使えるようにする。
-  history.replaceState({ ...history.state, starFolderPath: folder }, "");
-});
-document.addEventListener("click", (event) => {
-  if (!elements.starLevelMenu.hidden && !elements.starLevelMenu.contains(event.target)) closeStarLevelMenu();
-});
-document.addEventListener("keydown", (event) => {
-  if (event.key === "Escape") closeStarLevelMenu();
-});
-
 // ===== ブックマーク（フォルダー・選択・強調を記録して再現する。保存はこのブラウザーのlocalStorage） =====
 
 // 定数: メニューに一度に見せる行数（新規追加＋ブックマーク10件）。
@@ -3074,13 +3138,6 @@ elements.bookmarkButton.addEventListener("click", (event) => {
   if (elements.bookmarkMenu.hidden) openBookmarkMenu();
   else closeBookmarkMenu();
 });
-// イベント: メニューの外のクリック・Escで閉じる。
-document.addEventListener("click", (event) => {
-  if (!elements.bookmarkMenu.hidden && !elements.bookmarkMenu.contains(event.target)) closeBookmarkMenu();
-});
-document.addEventListener("keydown", (event) => {
-  if (event.key === "Escape") closeBookmarkMenu();
-});
 
 // 関数: 操作可能な項目のパスだけを集める。
 function selectablePaths() {
@@ -3117,7 +3174,10 @@ document.querySelectorAll(".sortable").forEach((header) => {
         ? { key, direction: state.sort.direction === "asc" ? "desc" : "asc" }
         : { key, direction: key === "starred" ? "desc" : "asc" };
     // 検索結果も見出しで並べ替えたら、ファイル名一致・内容一致の区別なくその列で並べる。
-    if (isSearchMode()) state.searchSorted = true;
+    if (isSearchMode()) {
+      state.searchSorted = true;
+      setSavedSearchUrl();
+    }
     renderTable();
   });
 });
@@ -3215,29 +3275,77 @@ function setToolMenuOpen(open) {
 }
 
 // 関数: 同期の実行中表示を切り替える（実行中は押せない）。
-function setSyncRunning(running) {
+function setSyncRunning(running, progress = null) {
   elements.syncButton.disabled = running;
-  elements.syncButton.textContent = running ? "同期中…" : "同期";
+  elements.syncButton.textContent = running ? (progress?.stage === "rag" ? "同期後のRAG登録中…" : "同期中…") : "同期";
   syncRunning = running;
+  syncProgress = progress;
   updateBackgroundSpinner();
 }
 
 // 状態: 同期・RAG登録それぞれが実行中か（どちらかの間はツールバーのスピナーを出す）。
 let syncRunning = false;
 let ragRunning = false;
+let syncProgress = null;
+let ragProgress = null;
 // 状態: 一括修復・一括分割の実行中か。
 let repairRunning = false;
 let splitRunning = false;
+let repairProgress = null;
+let splitProgress = null;
+// 状態: Eventトリマーの実行中だけ、同期と同じ位置に進捗を追加する。
+let eventBackgroundProgress = "";
 // 定数: 修復・分割の処理中に断るときの文言（サーバーと同じ）。
 const BUSY_MESSAGE = "処理中です（修復・分割）。終わってからやり直してください";
 
-// 関数: ツールバーの小さなスピナーを、同期・RAG登録・一括修復・一括分割の実行中に合わせて出し消しする。
+// 関数: 共有先と同期の工程名を、実測した件数に添える。
+function syncProgressLabel(progress) {
+  const stages = {
+    prepare: "台帳を準備中", scan: "フォルダーを探索中", files: "ファイル確認", "new-files": "見つかったファイルを確認",
+    folders: "フォルダーの更新日時を確認", listings: "更新フォルダーの中身を確認",
+    videos: "動画情報を確認", ledger: "台帳を更新中", rag: "変更分のRAG登録",
+  };
+  const stage = stages[progress?.stage];
+  const scope = progress?.folder ? `・${progress.folder}` : "";
+  return progressLabel(stage ? `同期中${scope}・${stage}` : "同期中", progress, "件");
+}
+
+// 関数: スピナーの進捗表示と読み上げを同じ文言に揃える。
+function setSpinnerLabel(element, label) {
+  const status = document.getElementById(element.getAttribute("aria-controls"));
+  if (status.textContent !== label) status.textContent = label;
+  if (!label) status.classList.remove("is-visible");
+  element.setAttribute("aria-label", label || "処理の進捗");
+}
+
+// 定数: タップしたときだけ進捗を表示する時間（ミリ秒）。
+const SPINNER_HINT_TIME = 3000;
+// 状態: 各スピナーのタップ表示を消すタイマー。
+const spinnerHintTimers = new WeakMap();
+document.addEventListener("click", (event) => {
+  const trigger = event.target.closest("[data-spinner-progress]");
+  if (!trigger) return;
+  const status = document.getElementById(trigger.getAttribute("aria-controls"));
+  if (!status.textContent) return;
+  clearTimeout(spinnerHintTimers.get(status));
+  status.classList.add("is-visible");
+  spinnerHintTimers.set(status, setTimeout(() => status.classList.remove("is-visible"), SPINNER_HINT_TIME));
+});
+
+// 関数: ツールバーの小さなスピナーに、同時に動いている工程の実測進捗を出す。
 function updateBackgroundSpinner() {
   const spinnerElement = document.getElementById("sync-spinner");
-  spinnerElement.hidden = !(syncRunning || ragRunning || repairRunning || splitRunning);
-  spinnerElement.title = [syncRunning && "同期中", ragRunning && "RAG登録中", repairRunning && "修復中", splitRunning && "分割中"]
+  const label = [
+    syncRunning && syncProgressLabel(syncProgress),
+    ragRunning && progressLabel("RAG登録中", ragProgress, "件"),
+    repairRunning && progressLabel(repairProgress?.scanning ? "修復対象を確認中" : "修復中", repairProgress, "本"),
+    splitRunning && progressLabel(splitProgress?.scanning ? "分割対象を確認中" : "分割中", splitProgress, "本"),
+    eventBackgroundProgress,
+  ]
     .filter(Boolean)
-    .join("・");
+    .join(" ／ ");
+  spinnerElement.parentElement.hidden = !label;
+  setSpinnerLabel(spinnerElement, label);
 }
 
 // 関数: 同期の結果を✖で閉じるまで残る表示で出す（ほかの表示はこの下に出る）。
@@ -3305,8 +3413,8 @@ function waitSync(ledgerRefreshed = false) {
       return;
     }
     if (data.running) {
+      setSyncRunning(true, data.progress);
       if (data.registering && !ledgerRefreshed) {
-        elements.syncButton.textContent = "同期後のRAG登録中…";
         loadView();
       }
       waitSync(ledgerRefreshed || data.registering);
@@ -3326,6 +3434,7 @@ let ragPollTimer = null;
 // 関数: RAG登録の実行中表示（進み具合付き）を切り替える。
 function setRagRunning(running, progress = null) {
   ragRunning = running;
+  ragProgress = progress;
   elements.ragIndexButton.disabled = running;
   const count = progress && progress.total ? ` ${progress.done}/${progress.total}` : "";
   elements.ragIndexButton.textContent = running ? `RAG登録中…${count}` : "RAG登録";
@@ -3409,6 +3518,284 @@ fetchRagState()
     // 状態が取れなくても一覧の表示は続ける
   });
 
+// ===== Eventトリマー =====
+
+// 定数: 設定一覧、編集フォームと共有の進捗表示。
+const eventTrimmer = Object.fromEntries(
+  ["button", "dialog", "spinner", "status", "errors", "retry", "stop", "settings", "settings-region",
+    "form", "reference", "file", "pick", "scope", "scope-label", "threshold", "start", "end", "reset", "save"]
+    .map((name) => [name, document.getElementById(`event-trimmer-${name}`)]),
+);
+// 状態: 編集中の設定と、サーバーから受け取った状態。
+let eventDraft = null;
+let eventFile = null;
+let eventScope = null;
+let eventScopeSelected = false;
+let eventTrimmerData = { settings: [], job: null };
+let eventTrimmerSignature = "";
+let eventTrimmerTimer = null;
+let eventTrimmerVersion = 0;
+let eventTrimmerBusy = false;
+let eventTrimmerUploading = false;
+let eventTrimmerError = "";
+
+// 関数: 新規または一覧から選んだ設定を入力欄に入れる。
+function setEventDraft(setting = null) {
+  eventDraft = setting;
+  eventFile = null;
+  eventTrimmer.file.value = "";
+  eventTrimmer.reference.value = setting?.reference ? eventReferenceLabel(setting) : "";
+  eventTrimmer.threshold.value = setting?.threshold ?? 0.99;
+  eventTrimmer.start.value = setting?.start ?? 0;
+  eventTrimmer.end.value = setting?.end ?? "";
+  eventTrimmer.reset.hidden = !setting?.id;
+  eventTrimmer.save.textContent = setting?.id ? "変更を保存" : "設定を追加";
+  setEventScope(setting?.id ? (setting.scope ?? null) : (state.lastFolderPath || null), Boolean(setting?.id));
+}
+
+// 関数: 保存済みの見本を、アップロード名または共有内のパスで表示する。
+function eventReferenceLabel(setting) {
+  return setting.upload ? setting.reference : displayPath(setting.reference);
+}
+
+// 関数: 明示的なルート選択と未選択を区別して対象を表示する。
+function setEventScope(path, selected = false) {
+  eventScope = path;
+  eventScopeSelected = selected;
+  eventTrimmer["scope-label"].textContent = eventScopeLabel(path, "未選択");
+}
+
+// 関数: 名前の取得前や表示できない対象の代わりに、内部番号を出さない。
+function eventScopeLabel(path, unselected) {
+  if (typeof path !== "string") return unselected;
+  if (!path) return "ルート（全共有フォルダー）";
+  if (!state.rootNames.length) return "フォルダー名を確認中";
+  const root = Number(path.split("/", 1)[0]);
+  return state.rootNames[root] ? displayLocation(path) : "対象フォルダー不明";
+}
+
+// 関数: 選択またはドロップした見本を保存前の入力に入れる。
+function chooseEventFile(files) {
+  if (files.length !== 1) {
+    eventTrimmerError = "見本ファイルを1件選んでください";
+  } else {
+    eventFile = files[0];
+    eventTrimmer.reference.value = eventFile.name;
+    eventTrimmerError = "";
+  }
+  renderEventTrimmer();
+}
+
+// 関数: 工程ごとの件数と進捗を読みやすい表示にする。
+function eventTrimmerProgress(job) {
+  if (!job) return "";
+  if (!job.running) {
+    if (job.action === "embed") return job.error || "見本のエンベディングが完了しました";
+    const counts = `一致 ${job.matched}件、編集 ${job.edited}件、編集失敗 ${job.failed}件`;
+    return `${job.error || (job.stage === "stopped" ? "停止しました" : "完了")}　${counts}`;
+  }
+  const label = {
+    searching: "検索中", editing: "動画編集中", embedding: "エンベディング中", indexing: "インデックス更新中",
+    reference_check: "見本ファイルを確認中", reference_embedding: "見本のエンベディング中",
+  }[job.stage] ?? "処理中";
+  const stage = job.stopRequested ? `停止要求済み・${label}` : label;
+  if (!job.total) return stage;
+  const fraction = job.stage === "editing" ? job.fraction : 0;
+  const percent = Math.min(100, Math.floor((job.done + fraction) / job.total * 100));
+  return `${stage}　${job.done}/${job.total} (${percent}%)${job.current ? `　${lastName(job.current)}` : ""}`;
+}
+
+// 関数: 該当動画一覧を挟まず、保存設定と現在の実行状態だけを表示する。
+function renderEventTrimmer() {
+  const { settings, job } = eventTrimmerData;
+  const running = Boolean(job?.running);
+  eventTrimmer.spinner.hidden = !running && !eventTrimmerUploading;
+  const label = eventTrimmerUploading ? "見本ファイルを保存中…" : eventTrimmerProgress(job);
+  setSpinnerLabel(eventTrimmer.spinner, eventTrimmer.spinner.hidden ? "" : label);
+  eventBackgroundProgress = running ? `Eventトリマー・${eventTrimmerProgress(job)}` : "";
+  updateBackgroundSpinner();
+  eventTrimmer.status.textContent = eventTrimmerError ||
+    label;
+  eventTrimmer.retry.hidden = running || !job?.pending.length;
+  eventTrimmer.retry.disabled = eventTrimmerBusy;
+  eventTrimmer.stop.hidden = !running;
+  eventTrimmer.stop.disabled = eventTrimmerBusy || Boolean(job?.stopRequested);
+  eventTrimmer.stop.textContent = job?.stopRequested ? "停止中…" : "停止";
+  eventTrimmer.save.disabled = eventTrimmerBusy;
+  const errors = job?.errors ?? [];
+  eventTrimmer.errors.hidden = !errors.length;
+  eventTrimmer.errors.replaceChildren(...errors.map((message) => {
+    const item = document.createElement("li");
+    item.textContent = message;
+    return item;
+  }));
+  eventTrimmer["scope-label"].textContent = eventScopeLabel(eventScope, "未選択");
+  const signature = JSON.stringify([settings, state.rootNames, running, job?.settingId, Boolean(job?.pending.length), eventTrimmerBusy]);
+  if (signature === eventTrimmerSignature) return;
+  eventTrimmerSignature = signature;
+  eventTrimmer["settings-region"].hidden = !settings.length;
+  eventTrimmer.settings.replaceChildren(...settings.map((setting) => {
+    const row = document.createElement("tr");
+    for (const value of [
+      eventReferenceLabel(setting),
+      eventScopeLabel(setting.scope, "対象未指定"),
+      setting.threshold,
+      `${setting.start}～${setting.end}秒`,
+    ]) {
+      const cell = document.createElement("td");
+      cell.textContent = String(value);
+      row.append(cell);
+    }
+    const actions = document.createElement("td");
+    for (const [label, action] of [["実行", "run"], ["編集", "edit"], ["削除", "delete"]]) {
+      const button = document.createElement("button");
+      button.type = "button";
+      const active = running && job.settingId === setting.id;
+      button.textContent = active && job.action === action ? `${label}中…` : label;
+      button.disabled = eventTrimmerBusy || active ||
+        (action === "run" && (running || job?.pending.length || typeof setting.scope !== "string"));
+      button.addEventListener("click", () => {
+        if (action === "edit") setEventDraft(setting);
+        else changeEventTrimmer({ action, id: setting.id });
+      });
+      actions.append(button);
+    }
+    row.append(actions);
+    return row;
+  }));
+}
+
+// 関数: 他端末の変更・進捗を再取得する。処理中はダイアログを閉じても監視する。
+async function pollEventTrimmer() {
+  clearTimeout(eventTrimmerTimer);
+  if (eventTrimmerBusy) return;
+  const version = ++eventTrimmerVersion;
+  try {
+    const response = await fetch("/api/event-trimmer");
+    const data = await response.json();
+    if (!response.ok) throw new Error(data.error || "Eventトリマーの状態を取得できません");
+    if (version !== eventTrimmerVersion || eventTrimmerBusy) return;
+    const finished = eventTrimmerData.job?.running && !data.job?.running && data.job?.edited;
+    eventTrimmerData = data;
+    renderEventTrimmer();
+    if (finished) {
+      invalidateTree();
+      await loadView();
+    }
+  } catch (error) {
+    if (version === eventTrimmerVersion && eventTrimmer.dialog.open) {
+      eventTrimmer.status.textContent = error.message;
+    }
+  } finally {
+    if (version === eventTrimmerVersion) {
+      const interval = eventTrimmer.dialog.open || eventTrimmerData.job?.running ? 1200 : 5000;
+      eventTrimmerTimer = setTimeout(pollEventTrimmer, interval);
+    }
+  }
+}
+
+// 関数: 一覧の行に対して、指定された操作だけを行う。
+async function changeEventTrimmer(body, file = null) {
+  if (eventTrimmerBusy) return;
+  eventTrimmerBusy = true;
+  eventTrimmerUploading = Boolean(file);
+  eventTrimmerVersion += 1;
+  eventTrimmerError = "";
+  renderEventTrimmer();
+  try {
+    if (file) {
+      const response = await fetch("/api/event-trimmer/upload", {
+        method: "POST",
+        headers: {
+          "Content-Type": "application/octet-stream",
+          "X-Event-Filename": encodeURIComponent(file.name),
+          "X-Event-Options": encodeURIComponent(JSON.stringify(body)),
+        },
+        body: file,
+      });
+      const data = await response.json();
+      if (!response.ok) throw new Error(data.error || "見本ファイルを保存できません");
+      eventTrimmerData = data;
+    } else {
+      eventTrimmerData = await callApi("/api/event-trimmer", body);
+    }
+    if (body.action === "save" || (body.action === "delete" && eventDraft?.id === body.id)) setEventDraft();
+  } catch (error) {
+    eventTrimmerError = error.message;
+  } finally {
+    eventTrimmerBusy = false;
+    eventTrimmerUploading = false;
+    renderEventTrimmer();
+    pollEventTrimmer();
+  }
+}
+
+// 関数: 上部の⋮またはファイルのメニューから設定一覧を開く。
+function openEventTrimmer(reference = "") {
+  setToolMenuOpen(false);
+  if (reference) setEventDraft({ reference });
+  else if (!eventScopeSelected) setEventScope(state.lastFolderPath || null);
+  eventTrimmerError = "";
+  if (!eventTrimmer.dialog.open) eventTrimmer.dialog.showModal();
+  pollEventTrimmer();
+}
+
+eventTrimmer.button.addEventListener("click", () => openEventTrimmer());
+eventTrimmer.pick.addEventListener("click", () => eventTrimmer.file.click());
+eventTrimmer.file.addEventListener("change", () => {
+  chooseEventFile(eventTrimmer.file.files);
+  eventTrimmer.file.value = "";
+});
+eventTrimmer.reference.addEventListener("input", () => { eventFile = null; });
+eventTrimmer.scope.addEventListener("click", (event) => {
+  openSearchScopeMenu(event, eventTrimmer.scope, eventTrimmer.dialog, eventScope, (path) => {
+    setEventScope(path, true);
+    rememberSearchFolder(path);
+  });
+});
+eventTrimmer.dialog.addEventListener("dragover", (event) => {
+  if (!event.dataTransfer?.types.includes("Files")) return;
+  event.preventDefault();
+  event.dataTransfer.dropEffect = "copy";
+  eventTrimmer.dialog.classList.add("is-file-over");
+});
+eventTrimmer.dialog.addEventListener("dragleave", (event) => {
+  if (!eventTrimmer.dialog.contains(event.relatedTarget)) eventTrimmer.dialog.classList.remove("is-file-over");
+});
+eventTrimmer.dialog.addEventListener("drop", (event) => {
+  if (!event.dataTransfer?.files.length) return;
+  event.preventDefault();
+  eventTrimmer.dialog.classList.remove("is-file-over");
+  chooseEventFile(event.dataTransfer.files);
+});
+eventTrimmer.dialog.addEventListener("close", () => {
+  eventTrimmer.dialog.classList.remove("is-file-over");
+  if (eventTrimmer.dialog.contains(elements.destMenu)) closeDestMenu();
+});
+eventTrimmer.reset.addEventListener("click", () => setEventDraft());
+eventTrimmer.retry.addEventListener("click", () => changeEventTrimmer({ action: "retry" }));
+eventTrimmer.stop.addEventListener("click", () => {
+  changeEventTrimmer({ action: "stop", jobId: eventTrimmerData.job?.jobId });
+});
+eventTrimmer.form.addEventListener("submit", (event) => {
+  event.preventDefault();
+  const { value: input } = eventTrimmer.reference;
+  const { valueAsNumber: start } = eventTrimmer.start;
+  const { valueAsNumber: end } = eventTrimmer.end;
+  if (!(end > start)) {
+    eventTrimmerError = "終了時刻は開始時刻より後にしてください";
+    renderEventTrimmer();
+    return;
+  }
+  const same = eventDraft?.reference && input === eventReferenceLabel(eventDraft);
+  changeEventTrimmer({
+    action: "save", id: eventDraft?.id, scope: eventScope, reference: same ? eventDraft.reference : input,
+    keepUpload: Boolean(same && eventDraft.upload), pathInput: !same,
+    threshold: eventTrimmer.threshold.valueAsNumber, start, end,
+  }, eventFile);
+});
+pollEventTrimmer();
+
 // ===== ⋮メニュー（一括修復） =====
 
 // 定数: 一括修復の状態の問い合わせに続けて失敗しても待ち続ける回数（サーバーの再起動などで一時的に失敗するため）。
@@ -3445,6 +3832,8 @@ function setProgressToast(toast, text, ratio) {
 
 // 関数: 一括修復の実行中表示（全体のトースト・ファイルごとのトースト・スピナー）を状態に合わせる。
 function renderRepairBatch(data) {
+  repairProgress = data;
+  updateBackgroundSpinner();
   if (!repairOverallToast) repairOverallToast = createProgressToast();
   const counts = `修復${data.repaired}・スキップ${data.skipped}・失敗${data.failed}`;
   if (data.scanning) setProgressToast(repairOverallToast, "修復する動画を調べています…", 0);
@@ -3477,6 +3866,7 @@ function clearRepairToasts() {
 // 関数: 一括修復の実行中かを切り替える（ボタンの文言・スピナー）。
 function setRepairRunning(running) {
   repairRunning = running;
+  if (!running) repairProgress = null;
   elements.repairBatchButton.textContent = running ? "修復中…" : "修復";
   updateBackgroundSpinner();
   if (!running) clearRepairToasts();
@@ -3567,8 +3957,9 @@ async function startRepairBatch(paths, scope) {
   }
   elements.repairMessage.textContent =
     `${scope}の配下の動画のうち、直せるものをまとめて修復します（問題のない動画・動画以外はスキップします）。` +
-    "中身がMPEG-TSのものは画質を変えずにmp4へ詰め替え、映像がブラウザで再生できないものはH.264へ変換します（画質が少し変わります）。" +
-    "元のファイルは修復したものに置き換わります。";
+    "中身がMPEG-TSのものはmp4へ詰め替え、ブラウザに非対応の映像はH.264へ変換します。" +
+    "フレーム間隔が繰り返し乱れる対象動画は、音声を保って映像を等間隔に並べ直します。" +
+    "再エンコードで画質が変わる場合があり、検証後に元のファイルを置き換えます。";
   if ((await showDialog(elements.repairDialog)) !== "ok") return;
   try {
     const data = await fetchRepairBatch("POST", { paths });
@@ -3603,6 +3994,8 @@ const splitFileToasts = new Map();
 
 // 関数: 一括分割の実行中表示（全体のトースト・ファイルごとのトースト）を状態に合わせる。
 function renderSplitBatch(data) {
+  splitProgress = data;
+  updateBackgroundSpinner();
   if (!splitOverallToast) splitOverallToast = createProgressToast();
   const counts = `分割${data.split}・スキップ${data.skipped}・失敗${data.failed}`;
   if (data.scanning) setProgressToast(splitOverallToast, "分割する動画を調べています…", 0);
@@ -3635,6 +4028,7 @@ function clearSplitToasts() {
 // 関数: 一括分割の実行中かを切り替える（ボタンの文言・スピナー）。
 function setSplitRunning(running) {
   splitRunning = running;
+  if (!running) splitProgress = null;
   elements.splitBatchButton.textContent = running ? "分割中…" : "10分以上の動画を分割";
   updateBackgroundSpinner();
   if (!running) clearSplitToasts();
@@ -3850,22 +4244,20 @@ function comparisonScope() {
   return { path, paths, description };
 }
 
-// 関数: 中止ボタンに、現在の作業または完了した件数・割合を表示する。
-function renderComparisonProgress(comparison) {
-  const action = comparison.stopRequested ? "中止中…" : `${comparison.action}を中止`;
+// 関数: 比較検索・削除の現在の工程と、判明した件数を返す。
+function comparisonProgressLabel(comparison) {
   const progress = comparison.progress;
-  let status = "";
-  if (["sizes", "vectors", "compare", "delete"].includes(progress?.stage)) {
-    const { done, total } = progress;
-    const percent = total ? Math.floor((done * 100) / total) : 100;
-    const phases = { sizes: "サイズ確認中 ", vectors: "ベクトル読込中 " };
-    const phase = phases[progress.stage] || "";
-    status = `${phase}${percent}%(${done}/${total})`;
-  } else if (progress) {
-    const labels = { collect: "集計中…", finish: "結果整理中…" };
-    status = labels[progress.stage] || "";
-  }
-  cancelComparisonButton.textContent = status ? `${action} ${status}` : action;
+  const labels = {
+    collect: "対象を集計中", sizes: "サイズ確認中", vectors: "ベクトル読込中",
+    compare: "比較中", delete: "削除中", finish: "結果整理中",
+  };
+  return progressLabel(labels[progress?.stage] ?? `${comparison.action}中`, progress, "件");
+}
+
+// 関数: 中央に進捗を表示し、中止ボタンに操作名を表示する。
+function renderComparisonProgress(comparison) {
+  cancelComparisonButton.textContent = comparison.stopRequested ? "中止中…" : `${comparison.action}を中止`;
+  renderBusyProgress();
 }
 
 // 関数: 検索・削除が続いている間、同じIDの進捗を定期的に取得する。
@@ -3909,6 +4301,7 @@ async function runComparison(url, scope, action = "検索") {
   } finally {
     clearTimeout(comparison.progressTimer);
     activeComparison = null;
+    renderBusyProgress();
     cancelComparisonButton.hidden = true;
     cancelComparisonButton.disabled = false;
     cancelComparisonButton.textContent = "検索を中止";
@@ -4026,26 +4419,23 @@ elements.similarGroupsButton.addEventListener("click", async () => {
     if (!data) return;
     if (!isCurrent()) return;
     if (data.threshold !== threshold) throw new Error("検索に適用されたしきい値を確認できません");
-    const result = {
-      id: crypto.getRandomValues(new Uint32Array(4)).join("-"),
+    const originHash = grouping?.originHash ?? (hash === SIMILAR_GROUPS_HASH ? pathToHash(path) : hash);
+    const { id } = await callApi("/api/search/shared-groups", {
       groups: data.groups,
-      originHash: grouping?.originHash ?? (hash === SIMILAR_GROUPS_HASH ? pathToHash(path) : hash),
+      processed: [],
+      originHash,
       folderPath: path,
       description,
-      previousView,
-    };
-    try {
-      await saveSimilarGroups(result);
-    } catch (error) {
-      throw new Error(`類似グループを保存できません: ${error.message}`, { cause: error });
-    }
+    });
     if (!isCurrent()) return;
-    pendingSimilarGroups = result;
-    if (hash === SIMILAR_GROUPS_HASH) {
-      await loadSimilarGroupsView();
+    const nextHash = SHARED_GROUPS_HASH + new URLSearchParams({ id });
+    if (hash === nextHash) {
+      await loadView();
       window.scrollTo(0, 0);
     } else {
-      location.hash = SIMILAR_GROUPS_HASH;
+      location.hash = nextHash;
+      history.replaceState({ ...history.state, previousGroupView: previousView,
+        similarGroupsFrom: grouping ? undefined : originHash }, "");
     }
     if (data.star_error) showStatus(`★を読み込めません: ${data.star_error}`, true);
     const count = data.groups.length;
@@ -4075,6 +4465,24 @@ elements.toolMenuButton.addEventListener("click", (event) => {
   setToolMenuOpen(elements.toolMenu.hidden);
 });
 
+// イベント: ⋮メニューを閉じて、今のページのURLをコピーする。
+elements.copyUrlButton.addEventListener("click", () => {
+  setToolMenuOpen(false);
+  copyCurrentUrl();
+});
+
+// イベント: 保存後に開いたダイアログから、共有URLをもう一度コピーする。
+document.getElementById("shared-url-copy").addEventListener("click", async () => {
+  const field = document.getElementById("shared-url-input");
+  if (await copyUrl(field.value)) {
+    document.getElementById("shared-url-dialog").close();
+    showStatus("現在のURLをコピーしました");
+  } else {
+    field.focus();
+    field.select();
+  }
+});
+
 // イベント: 同期を選ぶと、サーバーで台帳の同期を始めて完了を待つ。
 elements.syncButton.addEventListener("click", async () => {
   setToolMenuOpen(false);
@@ -4083,7 +4491,10 @@ elements.syncButton.addEventListener("click", async () => {
   elements.syncToast.hidden = true;
   try {
     const data = await fetchSyncState("POST");
-    if (data.running) waitSync();
+    if (data.running) {
+      setSyncRunning(true, data.progress);
+      waitSync();
+    }
     else {
       setSyncRunning(false);
       showSyncResult(data);
@@ -4094,19 +4505,11 @@ elements.syncButton.addEventListener("click", async () => {
   }
 });
 
-// イベント: ⋮メニューの外のクリックやEscで閉じる。
-document.addEventListener("click", (event) => {
-  if (!elements.toolMenu.hidden && !elements.toolMenu.contains(event.target)) setToolMenuOpen(false);
-});
-document.addEventListener("keydown", (event) => {
-  if (event.key === "Escape") setToolMenuOpen(false);
-});
-
 // 初期化: 開いた時点で同期中なら、実行中表示にして完了を待つ。
 fetchSyncState()
   .then((data) => {
     if (data.running) {
-      setSyncRunning(true);
+      setSyncRunning(true, data.progress);
       waitSync();
     }
   })
@@ -4778,7 +5181,7 @@ document.addEventListener("click", (event) => {
 elements.body.addEventListener(
   "touchstart",
   (event) => {
-    if (event.touches.length !== 1 || event.target.closest("input, button, a")) return;
+    if (event.touches.length !== 1 || event.target.closest("input, button, a") || document.querySelector("dialog[open]")) return;
     const row = event.target.closest("tr[data-path]");
     const paths = row && dragPathsFor(row);
     if (!paths) return;
@@ -4788,10 +5191,15 @@ elements.body.addEventListener(
     let lastX = startX;
     let lastY = startY;
     const timer = setTimeout(() => {
+      if (document.querySelector("dialog[open]")) return;
       startDrag(paths, lastX, lastY);
       navigator.vibrate?.(20);
     }, DRAG_LONG_PRESS);
     const move = (moveEvent) => {
+      if (document.querySelector("dialog[open]")) {
+        finish(false);
+        return;
+      }
       const point = moveEvent.touches[0];
       if (!point) return;
       lastX = point.clientX;
@@ -4805,7 +5213,7 @@ elements.body.addEventListener(
     };
     const end = (endEvent) => {
       if (drag) endEvent.preventDefault(); // 続くclickで行を開かないようにする
-      finish(endEvent.type === "touchend");
+      finish(endEvent.type === "touchend" && !document.querySelector("dialog[open]"));
     };
     const finish = (drop) => {
       clearTimeout(timer);
@@ -5043,7 +5451,7 @@ if (IS_TOUCH) {
       pullTracking = false;
       if (indicator.classList.contains("is-loading")) return;
       if (event.touches.length !== 1 || window.scrollY > 0 || pullRefreshBlocked()) return;
-      if (event.target.closest?.(".sidebar, input, textarea")) return; // サイドバーの中・入力欄では更新しない
+      if (event.target.closest?.(".sidebar, .tool-menu, input, textarea")) return; // メニュー内や入力欄ではページを引っ張って更新しない
       pullTracking = true;
       pullDecided = false;
       pullFinger = 0;
@@ -5095,6 +5503,8 @@ if (IS_TOUCH) {
       pullTracking = false;
       resetCharge();
       indicator.classList.add("is-loading");
+      indicator.removeAttribute("aria-hidden");
+      indicator.tabIndex = 0;
       document.body.classList.add("pull-returning");
       renderPull(PULL_REFRESH_HOLD_OFFSET);
       location.reload();

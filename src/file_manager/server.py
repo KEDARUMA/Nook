@@ -21,8 +21,10 @@ import sys
 import tempfile
 import threading
 import time
+import unicodedata
 import uuid
 import zipfile
+from datetime import datetime
 from collections.abc import Callable
 from contextlib import closing, contextmanager
 from dataclasses import dataclass
@@ -30,8 +32,9 @@ from datetime import datetime, timezone
 from email import policy
 from email.parser import BytesParser
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+from fractions import Fraction
 from pathlib import Path
-from urllib.parse import parse_qs, quote, urlsplit
+from urllib.parse import parse_qs, quote, unquote, urlsplit
 
 # 定数: ファイルマネージャーの配置先とPythonソースのルート。
 MODULE_DIRECTORY = Path(__file__).resolve().parent
@@ -41,6 +44,9 @@ if str(SOURCE_DIRECTORY) not in sys.path:
 
 from rag import env_file  # noqa: E402  環境ごとの設定（.env）
 from file_manager import ledger as file_ledger  # noqa: E402  台帳の同期（update-ledger.pyと同じ処理）
+from file_manager import event_trimmer  # noqa: E402  Eventトリマーの設定と編集
+from file_manager import tag_store  # noqa: E402  ファイルマネージャーとRAGで共有するタグ
+from file_manager import video_motion  # noqa: E402  映像の動きの補間
 from file_manager import video_split  # noqa: E402  長い動画の分割（split-long-videos.pyと同じ処理）
 from rag.duplicates import DUPLICATE_SIMILARITY_THRESHOLD  # noqa: E402
 # ファイルマネージャーRAGの登録状態とファイル名検索（標準ライブラリのみ。モデル・Qdrantは検索・登録時に読む）。
@@ -80,6 +86,7 @@ STATIC_FILES = {
     "/explorer.css": ("file-manager.css", "text/css; charset=utf-8"),
     "/explorer.js": ("file-manager.js", "text/javascript; charset=utf-8"),
     "/icons.js": ("icons.js", "text/javascript; charset=utf-8"),
+    "/tags.js": ("tags.js", "text/javascript; charset=utf-8"),
     "/manifest.webmanifest": ("manifest.webmanifest", "application/manifest+json; charset=utf-8"),
     "/vendor/anvaka-panzoom.min.js": ("vendor/anvaka-panzoom.min.js", "text/javascript; charset=utf-8"),
 }
@@ -113,6 +120,8 @@ INLINE_MIME_TYPES = {"application/pdf"}
 CHUNK_SIZE = 64 * 1024
 # 定数: リクエスト本文の上限（パス一覧のJSONのみ受け付ける）。
 MAX_BODY_SIZE = 4 * 1024 * 1024
+# 定数: 複数のグループをまとめて共有するリクエストの上限。
+SHARED_RESULT_BODY_SIZE = 64 * 1024 * 1024
 
 # 定数: サムネイルを置く各フォルダー内のフォルダー名（台帳・RAG索引・一覧から除外する）。
 THUMB_DIR_NAME = ".thumb"
@@ -2061,38 +2070,241 @@ REPAIR_TRANSCODE_CRF = "20"
 REPAIR_TRANSCODE_PRESET = "medium"
 
 
-def _probe_codecs(path: Path, options: list[str] | None = None) -> tuple[str, list[str]]:
-    """ffprobeで最初の映像の形式名と、音声の形式名の並びを返す。調べられなければ("", [])。"""
+# 定数: フレーム時刻補正の候補にする一般的なフレームレート。
+REPAIR_FRAME_RATES = tuple(map(Fraction, ("24000/1001", "24", "25", "30000/1001", "30", "50", "60000/1001", "60")))
+# 定数: 補正後に照合する音声トラックの項目。
+REPAIR_AUDIO_FIELDS = ("codec_name", "sample_rate", "channels", "nb_frames", "start_time", "duration")
+
+
+@dataclass(frozen=True, slots=True)
+class RepairAudioTail:
+    """MP4詰め直し時に保つ音声トラック末尾のパケット情報。"""
+
+    index: int
+    packet_count: int
+    delay: int
+    seek_seconds: float
+    packet: tuple[int, int]
+
+
+@dataclass(frozen=True, slots=True)
+class FrameTimingRepair:
+    """元の映像のコマ数・補正先のレートと、照合用の音声・ファイル情報。"""
+
+    rate: Fraction
+    frame_count: int
+    audio: tuple[tuple, ...]
+    source_stat: os.stat_result
+    motion_regions: tuple[tuple[int, int, int], ...] = ()
+    movie_timescale: int | None = None
+    audio_tails: tuple[RepairAudioTail, ...] = ()
+
+
+def _probe_streams(path: Path, options: list[str] | None = None) -> list[dict]:
+    """映像・音声トラックの形式と時刻情報を取得する。"""
     try:
         completed = subprocess.run(
-            ["ffprobe", "-v", "error", *(options or []), "-show_entries", "stream=codec_type,codec_name",
+            ["ffprobe", "-v", "error", *(options or []), "-show_entries",
+             "stream=codec_type,codec_name,pix_fmt,field_order,width,height,r_frame_rate,"
+             "time_base,nb_frames,duration,duration_ts,start_time,start_pts,sample_rate,channels",
              "-of", "json", str(path)],
             capture_output=True, text=True, timeout=THUMB_COMMAND_TIMEOUT, check=False,
         )
-        streams = json.loads(completed.stdout or "{}").get("streams", [])
-    except (OSError, ValueError, subprocess.TimeoutExpired):
-        return "", []
+        return json.loads(completed.stdout).get("streams", [])
+    except (OSError, ValueError, subprocess.SubprocessError):
+        return []
+
+
+def _stream_codecs(streams: list[dict]) -> tuple[str, list[str]]:
+    """最初の映像と全音声のコーデックを返す。"""
     videos = [str(stream.get("codec_name", "")) for stream in streams if stream.get("codec_type") == "video"]
     audios = [str(stream.get("codec_name", "")) for stream in streams if stream.get("codec_type") == "audio"]
     return (videos[0] if videos else ""), audios
 
 
-def _repair_plan(target: Path) -> tuple[str, str, list[str]]:
-    """修復のしかたを返す（"remux"＝MPEG-TSをmp4へ詰め替え、"transcode"＝映像をH.264へ変換、""＝対象外）。
+def _probe_codecs(path: Path, options: list[str] | None = None) -> tuple[str, list[str]]:
+    """ファイルの映像と音声のコーデックを返す。"""
+    return _stream_codecs(_probe_streams(path, options))
 
-    あわせて映像の形式名と音声の形式名の並びを返す。拡張子がmp4・m4v・movのファイルだけが対象。
-    """
+
+def _repair_audio_signature(streams: list[dict]) -> tuple[tuple, ...]:
+    """コピー前後の音声を照合するため、全音声トラックの属性を順に返す。"""
+    return tuple(tuple(stream.get(field) for field in REPAIR_AUDIO_FIELDS)
+                 for stream in streams if stream.get("codec_type") == "audio")
+
+
+def _video_pts(path: Path, time_base: Fraction) -> tuple[list[float], int]:
+    """表示時刻と、映像の前後で再生対象外になったパケット数を返す。"""
+    try:
+        completed = subprocess.run(
+            ["ffprobe", "-v", "error", "-select_streams", "v:0", "-show_entries", "packet=pts,flags",
+             "-of", "json", str(path)],
+            capture_output=True, text=True, timeout=REPAIR_COMMAND_TIMEOUT, check=True,
+        )
+        packets = json.loads(completed.stdout).get("packets", [])
+        points = []
+        discarded = []
+        for packet in packets:
+            pts = int(packet["pts"])
+            if "D" in packet["flags"]:
+                discarded.append(pts * float(time_base))
+            else:
+                points.append(pts * float(time_base))
+        points.sort()
+        if not points or any(points[0] <= point <= points[-1] for point in discarded):
+            return [], 0
+        return points, len(discarded)
+    except (OSError, KeyError, ValueError, subprocess.SubprocessError):
+        return [], 0
+
+
+def _frame_timing_repair(
+    target: Path, streams: list[dict], source_stat: os.stat_result, *, motion: bool = False,
+) -> FrameTimingRepair | None:
+    """短い間隔で追いつくパターンが繰り返される動画を補正対象にする。"""
+    videos = [stream for stream in streams if stream.get("codec_type") == "video"]
+    if len(videos) != 1:
+        return None
+    video = videos[0]
+    if (video.get("codec_name") != "h264" or video.get("pix_fmt") != "yuv420p"
+            or video.get("field_order") != "progressive"):
+        return None
+    try:
+        if video["width"] % 2 or video["height"] % 2:
+            return None
+        count = int(video["nb_frames"])
+        duration = Fraction(video["duration"])
+        time_base = Fraction(video["time_base"])
+        reported_rate = Fraction(video["r_frame_rate"])
+        start = Fraction(video["start_time"])
+    except (KeyError, ValueError, ZeroDivisionError):
+        return None
+    if count <= 0 or duration <= 0 or time_base <= 0 or start != 0:
+        return None
+    rate = min(REPAIR_FRAME_RATES, key=lambda candidate: abs(count - duration * candidate))
+    if abs(count - duration * rate) > 1:
+        return None
+    if reported_rate < rate * Fraction(5, 4):
+        if motion and reported_rate == rate == 30:
+            return _motion_repair(target, streams, source_stat, rate, time_base, count)
+        return None
+    pts, discarded = _video_pts(target, time_base)
+    if not pts or discarded > 3 or len(pts) + discarded != count or pts[0] != 0:
+        return None
+    interval = float(1 / rate)
+    gaps = [right - left for left, right in zip(pts, pts[1:])]
+    if min(gaps, default=0) <= 0 or any(abs(point - i * interval) > 4 * interval for i, point in enumerate(pts)):
+        return None
+    if sum(abs(gap - interval) <= interval / 10 for gap in gaps) < len(gaps) * 0.75:
+        return None
+    pauses = [pts[i] for i, gap in enumerate(gaps) if gap >= 2 * interval]
+    if len(pauses) < 3:
+        return None
+    periods = [right - left for left, right in zip(pauses, pauses[1:])]
+    periodic = max(periods) - min(periods) <= 2.5 * interval
+    if not periodic and not _repeated_compensated_pauses(pts, gaps, interval):
+        return None
+    return FrameTimingRepair(rate, len(pts), _repair_audio_signature(streams), source_stat)
+
+
+def _repeated_compensated_pauses(pts: list[float], gaps: list[float], interval: float) -> bool:
+    """発生間隔が違っても、約4コマ分の停滞の前後で追いつくパターンを検出する。"""
+    # 長い間隔の前後8コマで、余分に空いた時間を短い間隔が埋めているかを調べる。
+    window = 8
+    peaks = [i for i, gap in enumerate(gaps) if abs(gap - 4 * interval) <= interval / 10
+             and window <= i < len(gaps) - window]
+    if len(peaks) < 5:
+        return False
+    duration = (2 * window + 1) * interval
+    recovered = sum(
+        abs(pts[i + window + 1] - pts[i - window] - duration) <= interval for i in peaks
+    )
+    return recovered >= 0.8 * len(peaks)
+
+
+def _motion_repair(
+    target: Path, streams: list[dict], source_stat: os.stat_result, rate: Fraction, time_base: Fraction, count: int,
+) -> FrameTimingRepair | None:
+    """等間隔の30fps動画で、動きの偏りを補間できる区間を調べる。"""
+    try:
+        # MP4の既定の時間単位では、音声の開始時刻が丸められることがある。
+        timescale = math.lcm(1000, 30, *(int(stream["sample_rate"]) for stream in streams
+                                         if stream.get("codec_type") == "audio"))
+    except (KeyError, ValueError):
+        return None
+    if not 0 < timescale <= 2**31 - 1:
+        return None
+    points, discarded = _video_pts(target, time_base)
+    if discarded or len(points) != count or any(
+        abs(point - index / 30) > float(time_base) for index, point in enumerate(points)
+    ):
+        return None
+    deltas = video_motion.read_frame_motion(target, REPAIR_COMMAND_TIMEOUT)
+    if len(deltas) != count:
+        return None
+    regions = video_motion.motion_regions(deltas)
+    if not regions:
+        return None
+    audio_tails = _motion_audio_tails(target, streams)
+    return FrameTimingRepair(rate, count, _repair_audio_signature(streams), source_stat, regions, timescale, audio_tails)
+
+
+def _repair_audio_last_packet(path: Path, index: int, seek_seconds: float) -> tuple[int, int] | None:
+    """音声の最終パケットの時刻と長さを読む。"""
+    try:
+        result = subprocess.run(
+            ["ffprobe", "-v", "error", "-select_streams", f"a:{index}", "-read_intervals", f"{seek_seconds:.6f}%",
+             "-show_entries", "packet=pts,duration", "-of", "json", str(path)],
+            capture_output=True, text=True, timeout=THUMB_COMMAND_TIMEOUT, check=True,
+        )
+        packet = json.loads(result.stdout)["packets"][-1]
+        return int(packet["pts"]), int(packet["duration"])
+    except (OSError, ValueError, KeyError, IndexError, subprocess.SubprocessError):
+        return None
+
+
+def _motion_audio_tails(target: Path, streams: list[dict]) -> tuple[RepairAudioTail, ...]:
+    """開始が遅れ、末尾を編集リストで切っているAACの長さを保つ条件を調べる。"""
+    result = []
+    for index, stream in enumerate(item for item in streams if item.get("codec_type") == "audio"):
+        try:
+            if stream.get("codec_name") != "aac":
+                continue
+            delay = int(stream["start_pts"])
+            duration = int(stream["duration_ts"])
+            packet_count = int(stream["nb_frames"])
+            time_base = Fraction(stream["time_base"])
+        except (KeyError, ValueError, ZeroDivisionError):
+            continue
+        if delay <= 0 or packet_count <= 0:
+            continue
+        seek_seconds = max(0.0, float((duration + delay) * time_base) - 2)
+        packet = _repair_audio_last_packet(target, index, seek_seconds)
+        # 最後のパケットの終了時刻が、開始ずれを含む長さに一致する編集リストだけを補正する。
+        if packet and sum(packet) == duration:
+            result.append(RepairAudioTail(index, packet_count, delay, seek_seconds, packet))
+    return tuple(result)
+
+
+def _repair_plan(target: Path, *, motion: bool = False) -> tuple[str, str, list[str], FrameTimingRepair | None]:
+    """拡張子と動画の中身から修復の種類・コーデック・時刻補正の条件を返す。"""
     if target.suffix.casefold() not in REPAIR_VIDEO_SUFFIXES or not target.is_file():
-        return "", "", []
+        return "", "", [], None
+    source_stat = target.stat()
     format_name = _probe_format(target)[0]
     # TSは先頭に映像の情報がないことがあるので多めに読んで調べる。
     options = REPAIR_PROBE_OPTIONS if format_name == "mpegts" else None
-    video_codec, audio_codecs = _probe_codecs(target, options)
+    streams = _probe_streams(target, options)
+    video_codec, audio_codecs = _stream_codecs(streams)
     if video_codec and video_codec not in BROWSER_VIDEO_CODECS:
-        return "transcode", video_codec, audio_codecs
+        return "transcode", video_codec, audio_codecs, None
     if format_name == "mpegts":
-        return "remux", video_codec, audio_codecs
-    return "", video_codec, audio_codecs
+        return "remux", video_codec, audio_codecs, None
+    timing = _frame_timing_repair(target, streams, source_stat, motion=motion) if "mp4" in format_name.split(",") else None
+    kind = ""
+    if timing:
+        kind = "motion" if timing.motion_regions else "retime"
+    return kind, video_codec, audio_codecs, timing
 
 
 # ===== ファイルの詳細（プレビューの情報ボタン） =====
@@ -2294,24 +2506,43 @@ def _folder_sections(connection: sqlite3.Connection, target: Path, key: str, sho
     )}]
 
 
-def video_repair_info(roots: list[Path], virtual_path: str) -> dict:
-    """修復できる動画か（中身がMPEG-TS、または映像がブラウザで再生できない形式か）と、そのしかた・映像の形式を返す。"""
+def video_repair_info(roots: list[Path], virtual_path: str, *, motion: bool = False) -> dict:
+    """修復できる動画か判定し、修復の種類と映像のコーデックを返す。"""
     target = resolve_target(roots, virtual_path)
-    kind, video_codec, _ = _repair_plan(target)
+    kind, video_codec, _, _ = _repair_plan(target, motion=motion)
     return {"repairable": bool(kind), "kind": kind, "video_codec": video_codec}
 
 
 def video_repairable(roots: list[Path], virtual_path: str) -> bool:
-    """修復（MPEG-TSの詰め替え、またはH.264への変換）で再生できるようになる動画か判定する。"""
+    """既存の修復か、フレーム時刻の補正ができる動画か判定する。"""
     return video_repair_info(roots, virtual_path)["repairable"]
 
 
-def _repair_command(kind: str, source: Path, temporary: Path, audio_codecs: list[str]) -> list[str]:
-    """修復のffmpegコマンドを作る（詰め替えは再エンコードなし、変換は映像をH.264にする）。"""
+def _repair_command(
+    kind: str, source: Path, temporary: Path, audio_codecs: list[str], timing: FrameTimingRepair | None = None,
+) -> list[str]:
+    """詰め替え・H.264変換・フレーム時刻補正に使うffmpegコマンドを作る。"""
     head = ["ffmpeg", "-hide_banner", "-loglevel", "error", "-y", *REPAIR_PROBE_OPTIONS, "-i", str(source)]
     tail = ["-movflags", "+faststart", "-f", "mp4", str(temporary)]
     if kind == "remux":
         return [*head, "-map", "0:v", "-map", "0:a?", "-c", "copy", *tail]
+    if timing:
+        frame_time = f"{timing.rate.denominator}/{timing.rate.numerator}"
+        filters = (video_motion.motion_filter(timing.motion_regions, timing.frame_count)
+                   if timing.motion_regions else f"settb={frame_time},setpts=N")
+        if timing.movie_timescale:
+            tail = ["-movie_timescale", str(timing.movie_timescale), *tail]
+        for audio_tail in timing.audio_tails:
+            last = audio_tail.packet_count - 1
+            expression = f"if(eq(N\\,{last})\\,DURATION+{audio_tail.delay}\\,DURATION)"
+            tail = [f"-bsf:a:{audio_tail.index}", f"setts=pts=PTS:dts=DTS:duration={expression}", *tail]
+        # 元のレートで最後のコマだけ短くならないよう、各パケットにも1コマ分の長さを設定する。
+        return [
+            *head, "-xerror", "-map", "0", "-c", "copy", "-c:v:0", "libx264",
+            "-vf", filters, "-enc_time_base:v:0", frame_time, "-fps_mode:v:0", "passthrough",
+            "-bsf:v:0", f"setts=pts=PTS:dts=DTS:duration=round(({frame_time})/TB)",
+            "-preset", REPAIR_TRANSCODE_PRESET, "-crf", REPAIR_TRANSCODE_CRF, *tail,
+        ]
     # 音声はAAC・MP3ならそのまま、それ以外（なし以外）はAACへ変換する。
     audio = ["-c:a", "copy"] if all(codec in BROWSER_AUDIO_CODECS for codec in audio_codecs) else ["-c:a", "aac", "-b:a", "160k"]
     # H.264（yuv420p）は縦横が偶数でないと作れないので、奇数なら1px削って偶数にする。
@@ -2323,29 +2554,30 @@ def _repair_command(kind: str, source: Path, temporary: Path, audio_codecs: list
     ]
 
 
-def repair_video(roots: list[Path], connection: sqlite3.Connection, virtual_path: str) -> None:
-    """再生できない動画を直し、同じ名前で置き換えて台帳も更新する。
-
-    中身がMPEG-TSなら再エンコードせずmp4へ詰め替え、映像がブラウザで再生できない形式ならH.264へ変換する。
-    同じフォルダーの.thumb（台帳に入らない）へ一時ファイルを作り、長さが元と合うことを確かめてから置き換える。
-    失敗したときは元のファイルに触らない。
-    """
+def repair_video(
+    roots: list[Path], connection: sqlite3.Connection, virtual_path: str, *, expected_kind: str = "",
+) -> None:
+    """動画を一時ファイルに修復し、検証後に置き換えて台帳を更新する。"""
     target = resolve_target(roots, virtual_path)
     if not REPAIR_LOCK.acquire(blocking=False):
         raise ExplorerError(BUSY_MESSAGE, 409)
     try:
         if target.suffix.casefold() not in REPAIR_VIDEO_SUFFIXES or not target.is_file():
             raise ExplorerError("修復できない種類のファイルです")
-        kind, _, audio_codecs = _repair_plan(target)
+        kind, _, audio_codecs, timing = _repair_plan(target, motion=expected_kind == "motion")
         if not kind:
-            raise ExplorerError("この動画は修復の対象ではありません（中身がMPEG-TSでなく、映像もブラウザで再生できる形式です）")
-        _repair_target(target, kind, audio_codecs)
+            raise ExplorerError("この動画は修復の対象ではありません")
+        if expected_kind and kind != expected_kind:
+            raise ExplorerError("修復の種類が変わりました。確認し直してください", 409)
+        _repair_target(target, kind, audio_codecs, timing=timing)
     finally:
         REPAIR_LOCK.release()
     _update_repaired_ledger(roots, connection, virtual_path, target)
 
 
-def _run_repair_ffmpeg(command: list[str], timeout: float, duration: float, progress=None) -> tuple[int, str]:
+def _run_repair_ffmpeg(
+    command: list[str], timeout: float, duration: float, progress=None, *, cancel: threading.Event | None = None,
+) -> tuple[int, str]:
     """修復のffmpegを動かし、終了コードとエラー出力を返す。
 
     progressがあれば、処理した時間÷長さ（0〜1）を随時渡す。時間内に終わらなければ止めてエラーにする。
@@ -2362,6 +2594,18 @@ def _run_repair_ffmpeg(command: list[str], timeout: float, duration: float, prog
         watchdog = threading.Timer(timeout, stop)
         watchdog.daemon = True
         watchdog.start()
+        finished = threading.Event()
+
+        def watch_cancel() -> None:
+            """進捗の出力を待たず、停止要求が届けばFFmpegを終了する。"""
+            while not finished.wait(0.2):
+                if cancel.is_set():
+                    process.kill()
+                    return
+
+        watcher = threading.Thread(target=watch_cancel, daemon=True) if cancel is not None else None
+        if watcher:
+            watcher.start()
         try:
             for line in process.stdout:
                 # out_time_usは処理済みの時間（マイクロ秒）。値が無い（N/A）ときは飛ばす。
@@ -2369,17 +2613,56 @@ def _run_repair_ffmpeg(command: list[str], timeout: float, duration: float, prog
                 if progress and duration > 0 and key in {"out_time_us", "out_time_ms"} and value.isdigit():
                     progress(min(1.0, int(value) / 1_000_000 / duration))
             process.wait()
+        except BaseException:
+            process.kill()
+            process.wait()
+            raise
         finally:
             watchdog.cancel()
+            finished.set()
+            if watcher:
+                watcher.join()
             process.stdout.close()
-        if timed_out.is_set():
+        if timed_out.is_set() and not (cancel is not None and cancel.is_set()):
             raise ExplorerError("修復が時間内に終わりませんでした", 500)
         error_output.seek(0)
         return process.returncode, error_output.read()
 
 
-def _repair_target(target: Path, kind: str, audio_codecs: list[str], progress=None) -> None:
-    """動画を修復（詰め替え・変換）して同じ名前で置き換える。長さが元と合わなければ元のファイルに触らない。"""
+def _valid_frame_timing_output(path: Path, timing: FrameTimingRepair) -> bool:
+    """全コマが等間隔で、映像の長さと音声の情報が揃っているか確認する。"""
+    streams = _probe_streams(path)
+    videos = [stream for stream in streams if stream.get("codec_type") == "video"]
+    if len(videos) != 1 or _repair_audio_signature(streams) != timing.audio:
+        return False
+    if any(_repair_audio_last_packet(path, tail.index, tail.seek_seconds) != tail.packet for tail in timing.audio_tails):
+        return False
+    try:
+        time_base = Fraction(videos[0]["time_base"])
+        duration = Fraction(videos[0]["duration"])
+    except (KeyError, ValueError, ZeroDivisionError):
+        return False
+    if time_base <= 0 or abs(duration - timing.frame_count / timing.rate) > time_base:
+        return False
+    points, discarded = _video_pts(path, time_base)
+    return not discarded and len(points) == timing.frame_count and all(
+        abs(point - float(i / timing.rate)) <= float(time_base) for i, point in enumerate(points)
+    )
+
+
+def _repair_source_unchanged(target: Path, original: os.stat_result) -> bool:
+    """読み込みで変わるアクセス時刻を除き、修復元の差し替えや更新を確認する。"""
+    current = target.stat()
+    return (os.path.samestat(original, current)
+            and current.st_size == original.st_size and current.st_mtime_ns == original.st_mtime_ns)
+
+
+def _repair_target(
+    target: Path, kind: str, audio_codecs: list[str], progress=None, *, timing: FrameTimingRepair | None = None,
+) -> None:
+    """動画を修復し、出力を検証してから同じ名前で置き換える。"""
+    if timing and not _repair_source_unchanged(target, timing.source_stat):
+        raise ExplorerError("元の動画が更新されたため修復を中止しました", 409)
     # 壊れ気味のTSは読む量で長さの見積もりが大きく狂うことがあるので、既定の量と多めの量の両方で調べる。
     durations = [_probe_format(target)[1], _probe_format(target, REPAIR_PROBE_OPTIONS)[1]]
     source_stat = target.stat()
@@ -2389,7 +2672,7 @@ def _repair_target(target: Path, kind: str, audio_codecs: list[str], progress=No
     timeout = REPAIR_COMMAND_TIMEOUT if kind == "remux" else REPAIR_TRANSCODE_TIMEOUT
     try:
         returncode, stderr = _run_repair_ffmpeg(
-            _repair_command(kind, target, temporary, audio_codecs), timeout, max(durations), progress
+            _repair_command(kind, target, temporary, audio_codecs, timing), timeout, max(durations), progress
         )
         if returncode != 0:
             raise ExplorerError(f"修復できませんでした: {stderr.strip()[-300:]}", 500)
@@ -2407,11 +2690,15 @@ def _repair_target(target: Path, kind: str, audio_codecs: list[str], progress=No
                 f"修復後の長さが元と合わないため置き換えませんでした（元 {estimates}秒・修復後 {new_duration:.1f}秒）",
                 500,
             )
+        if timing and not _valid_frame_timing_output(temporary, timing):
+            raise ExplorerError("修復後のフレーム時刻・コマ数・音声の検証に失敗したため置き換えませんでした", 500)
         # 並び順が変わらないよう更新日時を元に合わせる（共有フォルダーで書き換えられなければそのまま）。
         try:
             os.utime(temporary, ns=(source_stat.st_atime_ns, source_stat.st_mtime_ns))
         except OSError:
             pass
+        if timing and not _repair_source_unchanged(target, timing.source_stat):
+            raise ExplorerError("元の動画が更新されたため修復を中止しました", 409)
         os.replace(temporary, target)
     finally:
         temporary.unlink(missing_ok=True)
@@ -2508,7 +2795,7 @@ def _repair_batch_file(roots: list[Path], ledger_path: Path, virtual_path: str) 
     """一括修復の1件。直せない（問題のない動画・動画以外）ならスキップし、直せるなら修復して台帳を更新する。"""
     try:
         target = resolve_target(roots, virtual_path)
-        kind, _, audio_codecs = _repair_plan(target)
+        kind, _, audio_codecs, timing = _repair_plan(target)
     except (ExplorerError, OSError):
         _count_batch("skipped")
         return
@@ -2525,7 +2812,7 @@ def _repair_batch_file(roots: list[Path], ledger_path: Path, virtual_path: str) 
     with _REPAIR_BATCH_LOCK:
         _REPAIR_BATCH_STATE["active"][virtual_path] = {"name": target.name, "progress": 0.0}
     try:
-        _repair_target(target, kind, audio_codecs, progress)
+        _repair_target(target, kind, audio_codecs, progress, timing=timing)
         connection = open_ledger(ledger_path)
         try:
             with ledger_operation():
@@ -2823,8 +3110,6 @@ def start_split_batch(
 
 # 定数: ★の保存先（RAG検索のui_server.pyと共有する）。
 DEFAULT_STARS_PATH = Path("/home/argonaut/runtime/ui_stars.json")
-# 状態: このサーバー内での★の読み書きを直列化するロック。
-STARS_LOCK = threading.Lock()
 # 定数: ★の記録に入れる種類（RAG検索の結果typeと同じ値）。
 STAR_TYPE_BY_SUFFIX = {
     **{suffix: "video" for suffix in (".mp4", ".mov", ".mkv", ".avi", ".webm")},
@@ -2836,30 +3121,17 @@ STAR_TYPE_BY_SUFFIX = {
 
 
 def load_stars(stars_path: Path) -> list[dict]:
-    """★の一覧を読む。未作成なら空、壊れていればエラーにして上書きを防ぐ（RAGと同じ規則）。"""
-    if not stars_path.is_file():
-        return []
-    try:
-        data = json.loads(stars_path.read_text(encoding="utf-8"))
-    except (OSError, json.JSONDecodeError) as error:
-        raise RuntimeError(f"★の保存ファイルを読み込めません: {error}") from error
-    stars = data.get("stars") if isinstance(data, dict) else None
-    if not isinstance(stars, list):
-        raise RuntimeError("★の保存ファイルの形式が正しくありません")
-    return stars
+    """従来の一覧・移動・検索からも同じ割り当てを読む。"""
+    return tag_store.load(stars_path)["stars"]
 
 
 def save_stars(stars_path: Path, stars: list[dict]) -> None:
-    """★の一覧を一時ファイル経由で置き換え保存する（RAGと同じ形式）。"""
-    stars_path.parent.mkdir(parents=True, exist_ok=True)
-    temporary_path = stars_path.with_name(f"{stars_path.name}.{uuid.uuid4().hex}.tmp")
-    try:
-        temporary_path.write_text(
-            json.dumps({"version": 1, "stars": stars}, ensure_ascii=False), encoding="utf-8"
-        )
-        temporary_path.replace(stars_path)
-    finally:
-        temporary_path.unlink(missing_ok=True)
+    """パス変更・削除時に、保存済みのタグ定義を保って割り当てを更新する。"""
+    data = tag_store.load(stars_path)
+    data["stars"] = stars
+    if any("tag_ids" in star for star in stars):
+        data["version"] = 2
+    tag_store.save(stars_path, data)
 
 
 def _star_result(star: dict) -> dict:
@@ -2869,26 +3141,37 @@ def _star_result(star: dict) -> dict:
 
 
 # 定数: ★の数字の上限と、排他的に選ぶ検索見本のカギ。
-MAX_STAR_LEVEL = 10
-SEARCH_KEY_LEVEL = MAX_STAR_LEVEL + 1
+SEARCH_KEY_LEVEL = tag_store.SEARCH_KEY_LEVEL
+# 定数: 旧メニューの表示名と近い色を持つ、移行時に共通のタグ。
+LEGACY_TAGS = {
+    f"legacy-{i}": {
+        "id": f"legacy-{i}", "name": "★" if not i else "🗝️" if i == SEARCH_KEY_LEVEL else str(i),
+        "color": color, "pattern": "solid", "usedAt": 0,
+    }
+    for i, color in enumerate(("#e6a700", "#225fbd", "#1881a7", "#188b78", "#298648", "#55852c",
+                              "#788623", "#bd850a", "#da7020", "#d64a32", "#c73269", "#a37532"))
+}
+# 定数: タグ名の自動色に使う配色。画面の新規タグのプレビューと揃える。
+TAG_COLORS = ("#3475d1", "#2d8e74", "#a66a2a", "#9256bd", "#c44865", "#247d9d", "#6c802f", "#bd5133")
 
 
-def star_level_of(star: dict) -> int:
-    """★の記録の段階を返す（段階のない古い記録や不正な値は★＝0）。"""
-    level = star.get("level") if isinstance(star, dict) else None
-    if isinstance(level, int) and not isinstance(level, bool) and 0 <= level <= SEARCH_KEY_LEVEL:
-        return level
-    return 0
+def _legacy_levels(star: dict) -> list[int]:
+    """従来の検索とURLのため、付与されている旧段階だけを取り出す。"""
+    return [int(tag_id.split("-")[1]) for tag_id in tag_store.assigned_ids(star) if tag_id in LEGACY_TAGS]
 
 
 def starred_paths(stars: list[dict]) -> dict[str, int]:
     """ZIP内を除く★付きファイルの台帳パスから★の段階への対応を返す（同じパスは新しい記録を優先）。"""
     levels: dict[str, int] = {}
+    seen: set[str] = set()
     for star in stars:
         result = _star_result(star)
         path = result.get("path")
-        if isinstance(path, str) and not result.get("archive_member") and path not in levels:
-            levels[path] = star_level_of(star)
+        if isinstance(path, str) and not result.get("archive_member") and path not in seen:
+            seen.add(path)
+            assigned = _legacy_levels(star)
+            if assigned:
+                levels[path] = max(assigned)
     return levels
 
 
@@ -2914,7 +3197,8 @@ def list_stars(
             continue
         # 同じパスの古い記録は見ない（段階の絞り込みで古い段階が出ないように）。
         seen.add(key)
-        if level is not None and star_level_of(star) != level:
+        assigned = _legacy_levels(star)
+        if not assigned or (level is not None and level not in assigned):
             continue
         virtual_path = virtual_from_key(roots, key)
         if virtual_path is None:
@@ -2924,24 +3208,31 @@ def list_stars(
         ).fetchone()
         if row is None:
             continue
-        info = _entry_info(Path(key).name, virtual_path, False, row[1], row[0], star_level_of(star))
+        info = _entry_info(Path(key).name, virtual_path, False, row[1], row[0], level if level is not None else max(assigned))
         info["starred_at"] = str(star.get("starred_at") or "")
         info["location"] = virtual_path.rsplit("/", 1)[0]
         entries.append(info)
     return {"path": "", "entries": entries}
 
 
-def list_all_files(roots: list[Path], connection: sqlite3.Connection, starred: dict[str, int]) -> dict:
-    """共有フォルダー内の全ファイル（サムネイル置き場を除く）を、フォルダーを挟まず1階層で返す。"""
+def list_all_files(
+    roots: list[Path], connection: sqlite3.Connection, starred: dict[str, int], scope: str = "",
+) -> dict:
+    """指定フォルダー以下のファイルを、フォルダーを挟まずに返す。"""
+    if scope:
+        index = _virtual_root_index(roots, split_virtual_path(scope))
+        ranges = [(index, ledger_key(roots, scope))]
+    else:
+        ranges = [(index, str(root)) for index, root in enumerate(roots)]
     entries = []
-    for index, root in enumerate(roots):
-        key = str(Path(root))
+    for index, key in ranges:
         prefix = key + os.sep
+        root_prefix = str(roots[index]) + os.sep
         rows = connection.execute(
             "SELECT path, size, mtime_ns FROM files WHERE path >= ? AND path < ?", (prefix, key + _AFTER_SEP)
         )
         for path, size, mtime_ns in rows:
-            parts = path[len(prefix):].split(os.sep)
+            parts = path[len(root_prefix):].split(os.sep)
             if THUMB_DIR_NAME in parts:
                 continue
             virtual_path = f"{index}/" + "/".join(parts)
@@ -2958,6 +3249,152 @@ def _star_level_query(value: str) -> int | None:
     if not value.isdigit() or not 0 <= int(value) <= SEARCH_KEY_LEVEL:
         raise ExplorerError("★の段階が不正です")
     return int(value)
+
+
+def _tag_catalog(data: dict) -> dict[str, dict]:
+    """旧タグも含めた定義と、保存済みの最終利用時刻を返す。"""
+    catalog = {tag_id: {**tag} for tag_id, tag in LEGACY_TAGS.items()}
+    catalog.update(data.get("tags", {}))
+    for star in data["stars"]:
+        if "tag_ids" in star or not star.get("starred_at"):
+            continue
+        tag_id, = tag_store.assigned_ids(star)
+        try:
+            used_at = datetime.fromisoformat(star["starred_at"]).timestamp()
+        except (ValueError, TypeError, OverflowError):
+            continue
+        catalog[tag_id] = {**catalog[tag_id], "usedAt": max(catalog[tag_id]["usedAt"], used_at)}
+    return catalog
+
+
+def tag_view(
+    roots: list[Path], connection: sqlite3.Connection | None, data: dict, selected: list[str], scope: str = "",
+) -> dict:
+    """表示用の割り当てと、対象フォルダー以下で全タグが一致するファイルを返す。"""
+    catalog = _tag_catalog(data)
+    if any(tag_id not in catalog for tag_id in selected):
+        raise ExplorerError("指定したタグが見つかりません", 404)
+    filter_ids = set(selected)
+    prefixes = tuple(key + os.sep for key in search_scope_keys(roots, scope)) if selected else ()
+    tags_by_path = {}
+    entries = []
+    for star in data["stars"]:
+        result = _star_result(star)
+        key = result.get("path")
+        if not isinstance(key, str) or result.get("archive_member"):
+            continue
+        path = virtual_from_key(roots, key)
+        if path is None or path in tags_by_path:
+            continue
+        assigned = tag_store.assigned_ids(star)
+        tags_by_path[path] = assigned
+        if filter_ids and key.startswith(prefixes) and filter_ids.issubset(assigned):
+            row = connection.execute("SELECT size, mtime_ns FROM files WHERE path = ?", (key,)).fetchone()
+            if row is not None:
+                entry = _entry_info(Path(key).name, path, False, row[1], row[0])
+                entry["location"] = path.rsplit("/", 1)[0]
+                entries.append(entry)
+    return {"tags": list(catalog.values()), "assignments": tags_by_path, "entries": entries}
+
+
+def _set_file_tags(stars: list[dict], updates: dict[str, list[str]]) -> None:
+    """対象ファイルの割り当てをまとめて置き換え、書庫内の旧記録を保つ。"""
+    if not updates:
+        return
+    updated_keys = {f"{key}\n" for key in updates}
+    timestamp = time.strftime("%Y-%m-%dT%H:%M:%S%z")
+    records = [
+        {
+            "key": f"{key}\n", "tag_ids": tag_ids, "starred_at": timestamp,
+            "result": {"path": key, "name": Path(key).name,
+                       "type": STAR_TYPE_BY_SUFFIX.get(Path(key).suffix.casefold(), "file")},
+        }
+        for key, tag_ids in updates.items() if tag_ids
+    ]
+    stars[:] = records + [star for star in stars if star.get("key") not in updated_keys]
+
+
+def _tag_target_keys(roots: list[Path], connection: sqlite3.Connection, body: dict) -> list[str]:
+    """選択した全ファイルを台帳で確認し、フォルダーや消えた項目を拒否する。"""
+    paths = _string_list(body.get("paths", [body.get("path")]))
+    if not paths:
+        raise ExplorerError("タグを付けるファイルを指定してください")
+    keys = {}
+    for path in dict.fromkeys(paths):
+        parts = split_virtual_path(path)
+        root = _virtual_root_index(roots, parts)
+        key = str(roots[root].joinpath(*parts[1:]))
+        if len(parts) == 1 or connection.execute("SELECT 1 FROM files WHERE path = ?", (key,)).fetchone() is None:
+            raise ExplorerError("タグを付けるファイルが見つかりません", 404)
+        keys[key] = None
+    return list(keys)
+
+
+def _tag_name_key(name: str) -> str:
+    """全角と半角や英字の大文字・小文字が違う同名タグを防ぐ。"""
+    return unicodedata.normalize("NFKC", name).casefold()
+
+
+def tag_action(roots: list[Path], connection: sqlite3.Connection, stars_path: Path, body: dict) -> dict:
+    """作成・外観変更・付け外し・利用履歴をロック内で保存する。"""
+    action = body.get("action")
+    if not isinstance(action, str):
+        raise ExplorerError("未対応のタグ操作です")
+    with tag_store.locked(stars_path):
+        data = tag_store.load(stars_path)
+        catalog = _tag_catalog(data)
+        definitions = data.setdefault("tags", {})
+        tag_id = body.get("id")
+        previous = catalog.get(tag_id) if isinstance(tag_id, str) else None
+        now = time.time()
+        if action in {"create", "assign"}:
+            keys = _tag_target_keys(roots, connection, body)
+            records = {star.get("key"): star for star in reversed(data["stars"])}
+            assignments = {
+                key: tag_store.assigned_ids(records[f"{key}\n"]) if f"{key}\n" in records else [] for key in keys
+            }
+        if action in {"create", "style"}:
+            if action == "create":
+                name = body.get("name")
+                name = unicodedata.normalize("NFC", name.strip()) if isinstance(name, str) else ""
+                if not name or len(name) > 80 or any(unicodedata.category(char) == "Cc" for char in name):
+                    raise ExplorerError("タグ名は1〜80文字で入力してください")
+                if any(_tag_name_key(tag["name"]) == _tag_name_key(name) for tag in catalog.values()):
+                    raise ExplorerError("同じ名前のタグがあります", 409)
+                tag_id = uuid.uuid4().hex
+                previous = {"id": tag_id, "name": name, "usedAt": now}
+            elif previous is None:
+                raise ExplorerError("編集するタグが見つかりません", 404)
+            color = body.get("color") or TAG_COLORS[sum(map(ord, previous["name"])) % len(TAG_COLORS)]
+            pattern = body.get("pattern", "solid")
+            if not isinstance(color, str) or not re.fullmatch(r"#[0-9a-fA-F]{6}", color) or pattern not in (
+                "solid", "rainbow", "zebra",
+            ):
+                raise ExplorerError("タグの色または背景柄が不正です")
+            definitions[tag_id] = {**previous, "color": color, "pattern": pattern}
+            if action == "create":
+                _set_file_tags(data["stars"], {key: [*assigned, tag_id] for key, assigned in assignments.items()})
+        elif action == "assign":
+            checked = body.get("checked")
+            if previous is None or not isinstance(checked, bool):
+                raise ExplorerError("タグの付け外しの指定が不正です")
+            updates = {
+                key: [*assigned, tag_id] if checked else [tag for tag in assigned if tag != tag_id]
+                for key, assigned in assignments.items() if checked != (tag_id in assigned)
+            }
+            _set_file_tags(data["stars"], updates)
+            if checked:
+                definitions[tag_id] = {**previous, "usedAt": now}
+        elif action == "use":
+            for selected in _string_list(body.get("ids")):
+                if selected not in catalog:
+                    raise ExplorerError("利用するタグが見つかりません", 404)
+                definitions[selected] = {**catalog[selected], "usedAt": now}
+        else:
+            raise ExplorerError("未対応のタグ操作です")
+        data["version"] = 2
+        tag_store.save(stars_path, data)
+        return tag_view(roots, None, data, [])
 
 
 def update_star(
@@ -2986,21 +3423,11 @@ def update_star(
         "SELECT 1 FROM files WHERE path = ?", (key,)
     ).fetchone() is None:
         raise ExplorerError("★はファイルにだけ付けられます", 404)
-    star_key = f"{key}\n"
-    with STARS_LOCK:
-        stars = [star for star in load_stars(stars_path) if star.get("key") != star_key]
-        if action == "add":
-            name = Path(key).name
-            stars.insert(0, {
-                "key": star_key,
-                "starred_at": time.strftime("%Y-%m-%dT%H:%M:%S%z"),
-                "level": level,
-                "result": {
-                    "path": key,
-                    "name": name,
-                    "type": STAR_TYPE_BY_SUFFIX.get(Path(name).suffix.casefold(), "file"),
-                },
-            })
+    with tag_store.locked(stars_path):
+        stars = load_stars(stars_path)
+        record = next((star for star in stars if star.get("key") == f"{key}\n"), None)
+        other = [tag_id for tag_id in tag_store.assigned_ids(record) if tag_id not in LEGACY_TAGS] if record else []
+        _set_file_tags(stars, {key: [*other, f"legacy-{level}"] if action == "add" else other})
         save_stars(stars_path, stars)
 
 
@@ -3011,7 +3438,7 @@ def _is_under(path: str, key: str) -> bool:
 
 def stars_remove_under(stars_path: Path, key: str, should_remove=lambda path: True) -> None:
     """指定パス自身とその配下の★を外す（ZIP内の★も含む）。should_removeで対象を絞れる。"""
-    with STARS_LOCK:
+    with tag_store.locked(stars_path):
         stars = load_stars(stars_path)
         kept = [
             star for star in stars
@@ -3027,7 +3454,7 @@ def stars_remove_under(stars_path: Path, key: str, should_remove=lambda path: Tr
 
 def stars_rename(stars_path: Path, old_key: str, new_key: str) -> None:
     """リネームに合わせて★のパス・名前・キーを新しいパスへ移す。"""
-    with STARS_LOCK:
+    with tag_store.locked(stars_path):
         stars = load_stars(stars_path)
         changed = False
         for index, star in enumerate(stars):
@@ -3086,13 +3513,21 @@ def _wait_operations() -> None:
 
 # 状態: 台帳の同期の実行状態（同時に1本だけ動かす）。
 _SYNC_LOCK = threading.Lock()
-_SYNC_STATE: dict = {"running": False, "registering": False, "result": None, "error": ""}
+_SYNC_STATE: dict = {"running": False, "registering": False, "result": None, "error": "", "progress": None}
 
 
-def sync_state() -> dict:
+def sync_state(rag_state_path: Path | None = None) -> dict:
     """台帳の同期の実行状態（実行中か・直近の集計・失敗理由）を返す。"""
     with _SYNC_LOCK:
-        return dict(_SYNC_STATE)
+        result = dict(_SYNC_STATE)
+    if result["registering"] and rag_state_path is not None:
+        try:
+            status = rag_job.read_status(rag_state_path)
+            if status["running"] and status.get("pending_only") and status["progress"] is not None:
+                result["progress"] = {**status["progress"], "stage": "rag"}
+        except OSError:
+            pass  # 状態ファイルを読めない間も同期状態は返す。
+    return result
 
 
 def start_sync(roots: list[Path], ledger_path: Path, rag_state_path: Path | None = None) -> dict:
@@ -3105,7 +3540,7 @@ def start_sync(roots: list[Path], ledger_path: Path, rag_state_path: Path | None
         raise ExplorerError("フォルダーが見つかりません: " + ", ".join(missing), 500)
     with _SYNC_LOCK:
         if not _SYNC_STATE["running"]:
-            _SYNC_STATE.update(running=True, registering=False, result=None, error="")
+            _SYNC_STATE.update(running=True, registering=False, result=None, error="", progress=None)
             threading.Thread(
                 target=_run_sync, args=(list(roots), ledger_path, rag_state_path), name="ledger-sync", daemon=True
             ).start()
@@ -3115,6 +3550,12 @@ def start_sync(roots: list[Path], ledger_path: Path, rag_state_path: Path | None
 def _run_sync(roots: list[Path], ledger_path: Path, rag_state_path: Path | None = None) -> None:
     """台帳を差分更新し、同期で変わったファイルのRAG登録結果まで状態へ残す。"""
     result, error = None, ""
+
+    def report(folder: Path, stage: str, done: int, total: int | None) -> None:
+        """同期中の共有フォルダー、工程と件数を状態APIへ渡す。"""
+        with _SYNC_LOCK:
+            _SYNC_STATE["progress"] = {"folder": folder.name or str(folder), "stage": stage, "done": done, "total": total}
+
     try:
         connection = file_ledger.connect(ledger_path)
         connection.execute(f"PRAGMA busy_timeout={SYNC_BUSY_TIMEOUT_MS}")
@@ -3128,7 +3569,7 @@ def _run_sync(roots: list[Path], ledger_path: Path, rag_state_path: Path | None 
             # 書き込みを確定するたびに、実行中の操作が終わるのを待って譲る。
             result = file_ledger.update_ledger(
                 connection, roots, progress=lambda text: LOGGER.info("同期: %s", text), pause=_wait_operations,
-                check_modified=check_modified,
+                check_modified=check_modified, report_progress=report,
             )
             pending = rag_state_path is not None and connection.execute("SELECT 1 FROM rag_pending LIMIT 1").fetchone()
         finally:
@@ -3136,7 +3577,7 @@ def _run_sync(roots: list[Path], ledger_path: Path, rag_state_path: Path | None 
         LOGGER.info("台帳の同期完了: %s", result)
         if pending:
             with _SYNC_LOCK:
-                _SYNC_STATE.update(registering=True)
+                _SYNC_STATE.update(registering=True, progress={"stage": "rag", "done": 0, "total": None})
             try:
                 result["rag"] = rag_job.start(roots, ledger_path, rag_state_path, RAG_WORKER_PATH, pending_only=True)
             except Exception as exception:  # noqa: BLE001  台帳は確定済みなので登録の失敗として返す
@@ -3146,7 +3587,7 @@ def _run_sync(roots: list[Path], ledger_path: Path, rag_state_path: Path | None 
         LOGGER.exception("同期に失敗しました")
         error = _message(exception)
     with _SYNC_LOCK:
-        _SYNC_STATE.update(running=False, registering=False, result=result, error=error)
+        _SYNC_STATE.update(running=False, registering=False, result=result, error=error, progress=None)
 
 
 # ===== 検索（ファイル名・内容）とRAG登録 =====
@@ -3262,6 +3703,8 @@ def search_by_references(
     scope = options.get("scope", "")
     reference = options.get("path", "")
     use_keys = options.get("use_keys", False)
+    key_paths = _string_list(options["key_paths"]) if "key_paths" in options else None
+    selected_keys = set(key_paths or [])
     threshold = options.get("threshold")
     if not all(isinstance(value, str) for value in (query, scope, reference)) or not isinstance(use_keys, bool):
         raise ExplorerError("見本検索の指定が不正です")
@@ -3271,7 +3714,7 @@ def search_by_references(
     query = _search_query(query) if query.strip() else ""
     sources: dict[str, Path] = {}
     for key, level in starred.items():
-        if not use_keys or level != SEARCH_KEY_LEVEL or file_kind(key) is None:
+        if key_paths is not None or not use_keys or level != SEARCH_KEY_LEVEL or file_kind(key) is None:
             continue
         virtual = virtual_from_key(roots, key)
         if virtual is not None:
@@ -3281,13 +3724,16 @@ def search_by_references(
                     sources[key] = source
             except (ExplorerError, OSError):
                 continue
-    if reference:
-        source = resolve_target(roots, reference)
+    for path in dict.fromkeys([*(key_paths or []), *([reference] if reference else [])]):
+        key = ledger_key(roots, path)
+        if path in selected_keys and starred.get(key) != SEARCH_KEY_LEVEL:
+            raise ExplorerError("選択した見本に🗝️タグが付いていません", 409)
+        source = resolve_target(roots, path)
         if not source.is_file():
             raise ExplorerError("見本ファイルが見つかりません", 404)
         if file_kind(source.name) is None:
             raise ExplorerError("見本に使えない種類のファイルです")
-        sources[ledger_key(roots, reference)] = source
+        sources[key] = source
     if not sources and not uploads:
         raise ExplorerError("検索に使える見本ファイルがありません")
 
@@ -3416,16 +3862,12 @@ def similar_group_entries(
     """比較をやり直さず、グループ表示に残っているファイル行を台帳から更新する。"""
     entries = []
     for path in dict.fromkeys(paths):
-        try:
-            entry, root, is_root = resolve_entry(roots, path)
-        except (ExplorerError, OSError):
+        key = _saved_result_ledger_key(roots, path)
+        if key is None:
             continue
-        if is_root or not _is_within(entry, root):
-            continue
-        key = ledger_key(roots, path)
         row = connection.execute("SELECT size, mtime_ns FROM files WHERE path = ?", (key,)).fetchone()
         if row is not None:
-            info = _entry_info(entry.name, path, False, row[1], row[0], starred.get(key))
+            info = _entry_info(Path(path).name, path, False, row[1], row[0], starred.get(key))
             info["location"] = path.rsplit("/", 1)[0]
             entries.append(info)
     return {"entries": entries}
@@ -3445,6 +3887,617 @@ def start_rag_index(roots: list[Path], ledger_path: Path, rag_state_path: Path) 
 
 # 定数: JSON応答をgzipで縮める大きさの下限（バイト）。
 GZIP_MIN_BYTES = 1024 * 1024
+
+
+# 定数: 共有結果IDの形式と、URLから復元できる検索結果の並べ替え列。
+SHARED_RESULT_ID = re.compile(r"[0-9a-f]{64}")
+SEARCH_SORT_KEYS = ("starred", "name", "mtime", "kind", "size")
+# 定数: 同じ類似グループに対する操作履歴の更新を直列化する。
+SHARED_GROUP_OPERATIONS_LOCK = threading.Lock()
+
+
+def save_shared_group_result(directory: Path, result: dict) -> str:
+    """類似グループを保存し、同じ内容の再コピーには同じIDを返す。"""
+    groups = result.get("groups")
+    processed = result.get("processed")
+    if (
+        not isinstance(groups, list) or not isinstance(processed, list)
+        or any(not isinstance(result.get(key), str) for key in ("folderPath", "description", "originHash"))
+        or any(not isinstance(group, list) for group in groups)
+        or any(not isinstance(entry, dict) or not isinstance(entry.get("path"), str)
+               for rows in [*groups, processed] for entry in rows)
+    ):
+        raise ExplorerError("共有する類似グループの形式が不正です")
+    return _save_shared_result(directory, result, "類似グループ")
+
+
+def save_shared_search_result(directory: Path, result: dict) -> str:
+    """ファイル名・内容・類似検索の一覧と表示設定を保存する。"""
+    names = result.get("nameEntries")
+    contents = result.get("contentEntries")
+    sort = result.get("sort")
+    if (
+        result.get("mode") not in ("search", "similar")
+        or result.get("tab") not in ("all", "name", "content")
+        or result.get("contentStatus") not in ("done", "error")
+        or not isinstance(result.get("originFolder"), str)
+        or not isinstance(result.get("nameTruncated"), bool) or not isinstance(result.get("sorted"), bool)
+        or not isinstance(sort, dict) or sort.get("key") not in SEARCH_SORT_KEYS
+        or sort.get("direction") not in ("asc", "desc")
+        or not isinstance(names, list) or not isinstance(contents, list)
+        or any(not isinstance(entry, dict) or not isinstance(entry.get("path"), str)
+               or not isinstance(entry.get("is_dir"), bool) for rows in (names, contents) for entry in rows)
+    ):
+        raise ExplorerError("共有する検索結果の形式が不正です")
+    return _save_shared_result(directory, result, "検索結果")
+
+
+def _save_shared_result(directory: Path, result: dict, label: str) -> str:
+    """同じ内容には同じIDを付け、保存途中のデータを公開しない。"""
+    try:
+        payload = json.dumps(result, ensure_ascii=False, separators=(",", ":"), allow_nan=False).encode("utf-8")
+    except (ValueError, UnicodeError) as error:
+        raise ExplorerError(f"共有する{label}の形式が不正です") from error
+    result_id = hashlib.sha256(payload).hexdigest()
+    directory.mkdir(parents=True, exist_ok=True)
+    target = directory / f"{result_id}.json.gz"
+    if not target.is_file():
+        _write_shared_payload(target, payload)
+    return result_id
+
+
+def _write_shared_payload(target: Path, payload: bytes) -> None:
+    """圧縮した結果を別ファイルに書き、完成後に公開する。"""
+    temporary = target.parent / f".{uuid.uuid4().hex}.tmp"
+    try:
+        temporary.write_bytes(gzip.compress(payload, compresslevel=5))
+        temporary.replace(target)
+    finally:
+        temporary.unlink(missing_ok=True)
+
+
+def load_shared_group_result(directory: Path, result_id: str) -> dict:
+    """指定された結果だけを読み込み、保存されていない場合はエラーにする。"""
+    return _load_shared_result(directory, result_id, "類似グループ")
+
+
+def _shared_group_operations(directory: Path, result_id: str) -> dict:
+    """保存済みの類似グループIDに追加された操作済み行を読む。"""
+    try:
+        with gzip.open(directory / f"{result_id}.operations.json.gz", "rt", encoding="utf-8") as saved:
+            return json.load(saved)
+    except FileNotFoundError:
+        return {}
+    except (EOFError, ValueError) as error:
+        raise ExplorerError("類似グループの操作結果を読み込めません", 500) from error
+
+
+def save_shared_group_operations(directory: Path, result_id: str, operations: list) -> None:
+    """類似グループ内で移動・削除した行の状態を同じURLに保存する。"""
+    snapshot = load_shared_group_result(directory, result_id)
+    entries = {entry["path"]: entry for group in snapshot["groups"] for entry in group}
+    changes = {}
+    for operation in operations:
+        if not isinstance(operation, dict):
+            raise ExplorerError("類似グループの操作結果が不正です")
+        path = operation.get("path")
+        status = operation.get("operationStatus")
+        if not isinstance(path, str) or path not in entries or status not in ("移動済み", "削除済み"):
+            raise ExplorerError("類似グループの操作結果が不正です")
+        saved = entries[path]
+        if not isinstance(saved.get("mtime"), (int, float)) or not isinstance(saved.get("size"), int):
+            raise ExplorerError("類似グループの保存データが不正です")
+        info = _entry_info(Path(path).name, path, False, int(saved["mtime"] * 1e9), saved["size"])
+        changes[path] = {**info, "location": path.rsplit("/", 1)[0], "operationStatus": status}
+    with SHARED_GROUP_OPERATIONS_LOCK:
+        current = _shared_group_operations(directory, result_id)
+        current.update(changes)
+        _write_shared_payload(directory / f"{result_id}.operations.json.gz", json.dumps(current, ensure_ascii=False).encode())
+
+
+def load_shared_group_view(
+    directory: Path, result_id: str, roots: list[Path], ledger_path: Path, starred: dict[str, int],
+) -> dict:
+    """保存済みグループと現在の台帳の行をまとめて返す。"""
+    saved = load_shared_group_result(directory, result_id)
+    processed = {entry["path"]: entry for entry in saved["processed"]}
+    processed.update(_shared_group_operations(directory, result_id))
+    paths = [entry["path"] for group in saved["groups"] for entry in group if entry["path"] not in processed]
+    with closing(open_ledger(ledger_path)) as connection:
+        view = similar_group_entries(roots, connection, paths, starred)
+    return {**saved, "processed": list(processed.values()), **view}
+
+
+def load_shared_search_result(directory: Path, result_id: str, roots: list[Path], ledger_path: Path) -> dict:
+    """保存した検索結果から、台帳で確認できなくなった行を除いて返す。"""
+    saved = _load_shared_result(directory, result_id, "検索結果")
+    with closing(open_ledger(ledger_path)) as connection:
+        for key in ("nameEntries", "contentEntries"):
+            saved[key] = [entry for entry in saved[key] if _shared_search_entry_is_current(roots, connection, entry)]
+    return saved
+
+
+def _saved_result_ledger_key(roots: list[Path], path: str) -> str | None:
+    """保存した結果の仮想パスを検証し、共有先を参照せず台帳キーを作る。"""
+    try:
+        parts = split_virtual_path(path)
+        if len(parts) > 1:
+            root_index = _virtual_root_index(roots, parts)
+            return str(Path(roots[root_index]).joinpath(*parts[1:]))
+    except ExplorerError:
+        pass
+    return None
+
+
+def _shared_search_entry_is_current(roots: list[Path], connection: sqlite3.Connection, entry: dict) -> bool:
+    """台帳の種類・サイズ・更新日時と、保存時の行を照合する。"""
+    key = _saved_result_ledger_key(roots, entry["path"])
+    if key is None:
+        return False
+    if entry["is_dir"]:
+        row = connection.execute("SELECT mtime_ns FROM dirs WHERE path = ?", (key,)).fetchone()
+        if row is not None:
+            return max(row[0], 0) / 1e9 == entry.get("mtime")
+        # フォルダー行がない古い台帳では配下のファイルから存在を確認する。
+        return entry.get("mtime") == 0 and connection.execute(
+            "SELECT 1 FROM files WHERE path >= ? AND path < ? LIMIT 1", _under_params(key)[1:],
+        ).fetchone() is not None
+    row = connection.execute("SELECT size, mtime_ns FROM files WHERE path = ?", (key,)).fetchone()
+    return row is not None and row[0] == entry.get("size") and row[1] / 1e9 == entry.get("mtime")
+
+
+def _load_shared_result(directory: Path, result_id: str, label: str) -> dict:
+    """共有URLのIDに対応する保存結果を読む。"""
+    if not SHARED_RESULT_ID.fullmatch(result_id):
+        raise ExplorerError(f"{label}の共有URLが不正です")
+    try:
+        with gzip.open(directory / f"{result_id}.json.gz", "rt", encoding="utf-8") as saved:
+            return json.load(saved)
+    except FileNotFoundError as error:
+        raise ExplorerError(f"共有された{label}が見つかりません", 404) from error
+    except (EOFError, ValueError) as error:
+        raise ExplorerError(f"共有された{label}を読み込めません", 500) from error
+
+
+def _event_file_stamp(info: os.stat_result) -> list[int]:
+    """同じ実ファイルが選択・編集されたことを照合する属性。"""
+    return [info.st_dev, info.st_ino, info.st_size, info.st_mtime_ns]
+
+
+def _event_commit_ledger(roots: list[Path], ledger_path: Path, virtual: str, target: Path) -> None:
+    """編集後のメタデータと再登録待ちを台帳に確定する。"""
+    with ledger_operation(), closing(open_ledger(ledger_path)) as connection:
+        file_ledger.track_rag_changes(connection)
+        _update_repaired_ledger(roots, connection, virtual, target)
+
+
+def _event_work_directory(target: Path) -> Path:
+    """出力を元と同じフォルダー内の作業領域に置く。"""
+    work = target.parent / THUMB_DIR_NAME
+    if work.is_symlink():
+        raise ExplorerError("動画の作業フォルダーがリンクになっています")
+    return work
+
+
+def event_trimmer_status(roots: list[Path], ledger_path: Path) -> dict:
+    """設定と進捗を共有し、中断時は置き換え済みの動画を台帳に反映する。"""
+    path = event_trimmer.state_path(ledger_path)
+    with event_trimmer.LOCK:
+        data = event_trimmer.load(path)
+        job = data["job"]
+        if job and path not in event_trimmer.ACTIVE and (job["running"] or job.get("checkpoint")):
+            checkpoint = job.get("checkpoint")
+            if checkpoint:
+                virtual = checkpoint["path"]
+                try:
+                    target, _, _ = resolve_entry(roots, virtual)
+                    if _event_file_stamp(target.lstat()) == checkpoint.get("output"):
+                        _event_commit_ledger(roots, ledger_path, virtual, target)
+                        if virtual not in job["pending"]:
+                            job["pending"].append(virtual)
+                            job["edited"] = job.get("edited", 0) + 1
+                    elif _event_file_stamp(target.lstat()) != checkpoint["source"]:
+                        raise ExplorerError("中断後に元動画の状態が変わりました")
+                    temporary = checkpoint["temporary"]
+                    if Path(temporary).name != temporary or not temporary.startswith(".event-trim-"):
+                        raise ExplorerError("中断した編集の一時ファイルを確認できません")
+                    event_trimmer.cleanup_edit(_event_work_directory(target) / temporary)
+                    job["checkpoint"] = None
+                except (ExplorerError, OSError, sqlite3.Error) as error:
+                    job.update(running=False, stage="error", error=f"中断した動画の台帳を確認できません: {_message(error)}")
+                    event_trimmer.save(path, data)
+                    return data
+            message = "処理が中断しました"
+            if job["pending"]:
+                message += "。編集済み動画の登録は再試行できます"
+            job.update(running=False, stage="error", error=message)
+            event_trimmer.save(path, data)
+        return data
+
+
+def _event_reference(roots: list[Path], ledger_path: Path, setting: dict) -> Path:
+    """共有内またはサーバー保存済みの見本ファイルを確認する。"""
+    from file_manager.content_search.indexer import file_kind
+
+    target = (event_trimmer.reference_file(ledger_path, setting["upload"]) if setting.get("upload")
+              else resolve_target(roots, setting["reference"]))
+    if not target.is_file() or file_kind(target.name) is None:
+        raise ExplorerError("類似検索に使える見本ファイルを指定してください")
+    return target
+
+
+def _event_scope(roots: list[Path], value) -> tuple[list[str], Path | None]:
+    """明示選択した検索範囲を返す。未選択と全共有フォルダーを区別する。"""
+    if not isinstance(value, str):
+        raise ExplorerError("対象ディレクトリを指定してください")
+    target = resolve_target(roots, value) if value else None
+    if target is not None and not target.is_dir():
+        raise ExplorerError("対象ディレクトリが見つかりません")
+    return search_scope_keys(roots, value), target
+
+
+def _event_reference_snapshot(path: Path) -> tuple[list[int], str]:
+    """見本の現在の版と、RAG登録に使われる内容IDを照合する。"""
+    from file_manager.content_search.indexer import content_id_of
+
+    before = _event_file_stamp(path.stat())
+    content_id = content_id_of(path)
+    if _event_file_stamp(path.stat()) != before:
+        raise ExplorerError("確認中に見本ファイルが変更されました", 409)
+    return before, content_id
+
+
+def _event_reference_registered(state_path: Path | None, content_id: str) -> bool:
+    """登録済みファイルが参照する有効なベクトルの有無を台帳から調べる。"""
+    if state_path is None or not state_path.is_file():
+        return False
+    with closing(sqlite3.connect(f"{state_path.absolute().as_uri()}?mode=ro", uri=True, timeout=5)) as connection:
+        return connection.execute(
+            "SELECT 1 FROM contents AS c JOIN files AS f USING(content_id) "
+            "WHERE c.content_id = ? AND c.status = 'ok' AND c.point_count > 0 LIMIT 1", (content_id,),
+        ).fetchone() is not None
+
+
+def _event_update_setting(path: Path, setting_id: str, **changes) -> None:
+    """別の端末が編集した設定を保持し、見本の状態だけを書き換える。"""
+    with event_trimmer.LOCK:
+        data = event_trimmer.load(path)
+        setting = next(item for item in data["settings"] if item["id"] == setting_id)
+        setting.update(changes)
+        event_trimmer.save(path, data)
+
+
+def _event_reference_vectors(
+    ledger_path: Path, rag_state_path: Path, setting: dict, reference: Path,
+) -> tuple[list, list[int]]:
+    """見本の現在の版に対応するベクトルを使い、必要な場合は実行中に作成する。"""
+    from file_manager.content_search import search, store
+
+    state = event_trimmer.state_path(ledger_path)
+    cache = event_trimmer.reference_file(ledger_path, f"{setting['id']}.json")
+    stamp, content_id = _event_reference_snapshot(reference)
+    same = setting.get("referenceStamp") == stamp and setting.get("contentId") == content_id
+    vectors = []
+    if same and setting.get("embeddedStamp") == stamp:
+        try:
+            saved = json.loads(cache.read_text(encoding="utf-8"))
+            if isinstance(saved, dict) and isinstance(saved.get("vectors"), list):
+                vectors = saved["vectors"]
+        except (FileNotFoundError, json.JSONDecodeError):
+            pass  # 読み出せるベクトルがない場合は、登録済みの内容を探すか作り直す。
+    if vectors and _event_file_stamp(reference.stat()) == stamp:
+        return vectors, stamp
+    if not vectors and _event_reference_registered(rag_state_path, content_id):
+        with closing(store.open_client()) as client:
+            vectors = search.registered_reference_vectors(client, content_id)
+    if not vectors:
+        event_trimmer.update_job(state, stage="reference_embedding", done=0, total=1)
+        _event_update_setting(state, setting["id"], ready=False, embeddedStamp=None)
+        try:
+            vectors = search.build_reference_vectors(reference, content_id, _extract_comic)
+            if not vectors:
+                raise ValueError("見本から検索に使える内容を取り出せません")
+        except Exception as error:  # noqa: BLE001  モデルの失敗理由を表示して検索に進まない。
+            raise ValueError(f"見本のエンベディングに失敗しました。{_message(error)}") from error
+    if _event_file_stamp(reference.stat()) != stamp:
+        raise ExplorerError("準備中に見本ファイルが変更されました。実行し直してください", 409)
+    cache.parent.mkdir(mode=0o700, exist_ok=True)
+    event_trimmer.save(cache, {"vectors": [vector.tolist() if hasattr(vector, "tolist") else list(vector)
+                                          for vector in vectors]})
+    _event_update_setting(state, setting["id"], ready=True, referenceStamp=stamp, embeddedStamp=stamp, contentId=content_id)
+    return vectors, stamp
+
+
+def _run_event_edit(
+    roots: list[Path], ledger_path: Path, settings: dict, item: dict, reference: Path, done: int, total: int,
+    directory: Path | None, cancel: threading.Event,
+) -> None:
+    """一致した動画1本を編集し、検証後に同じ場所へ公開する。"""
+    path = event_trimmer.state_path(ledger_path)
+    virtual = virtual_from_key(roots, item["path"])
+    if virtual is None:
+        raise ValueError("共有フォルダー外の動画です")
+    target, _, is_root = resolve_entry(roots, virtual)
+    original = target.lstat()
+    if (is_root or (directory is not None and not _is_within(target, directory)) or not stat.S_ISREG(original.st_mode)
+            or (original.st_size, original.st_mtime_ns) != (item["size"], item["mtime_ns"])
+            or os.path.samestat(original, reference.stat())):
+        raise ValueError("検索後に動画が変わったか、リンク先が見本と同じです")
+    with closing(open_ledger(ledger_path)) as connection:
+        row = connection.execute("SELECT size, mtime_ns FROM files WHERE path = ?", (item["path"],)).fetchone()
+        if row != (original.st_size, original.st_mtime_ns):
+            raise ValueError("動画の登録情報が更新されています")
+    work = _event_work_directory(target)
+    work.mkdir(exist_ok=True)
+    temporary = work / f".event-trim-{uuid.uuid4().hex}{target.suffix.casefold()}"
+    checkpoint = {"path": virtual, "source": _event_file_stamp(original), "temporary": temporary.name}
+    event_trimmer.update_job(path, checkpoint=checkpoint, current=virtual, done=done, total=total, fraction=0)
+    replaced = False
+    try:
+        last = 0.0
+
+        def progress(fraction: float) -> None:
+            """編集中の本数と、処理中の1本の進捗を間引いて共有する。"""
+            nonlocal last
+            now = time.monotonic()
+            if now - last >= 1:
+                event_trimmer.update_job(path, fraction=round(fraction, 3))
+                last = now
+
+        def copy_streams(command: list[str], duration: float, offset: float, weight: float) -> None:
+            """分割と連結の進捗を、1本分の進捗にまとめる。"""
+            event_trimmer.check_stop(cancel)
+            result, stderr = _run_repair_ffmpeg(
+                command, REPAIR_TRANSCODE_TIMEOUT, duration, lambda fraction: progress(offset + fraction * weight),
+                cancel=cancel,
+            )
+            event_trimmer.check_stop(cancel)
+            if result:
+                raise ValueError(f"動画を編集できません: {stderr.strip()[-250:]}")
+
+        event_trimmer.copy_edit(target, temporary, settings["start"], settings["end"], copy_streams)
+        output = temporary.stat()
+        original_mode = stat.S_IMODE(original.st_mode)
+        # 共有フォルダーでは、同じ権限を設定し直すだけでも拒否されることがある。
+        if stat.S_IMODE(output.st_mode) != original_mode:
+            os.chmod(temporary, original_mode)
+            output = temporary.stat()
+        checkpoint["output"] = _event_file_stamp(output)
+        event_trimmer.update_job(path, checkpoint=checkpoint)
+        with event_trimmer.LOCK:
+            event_trimmer.check_stop(cancel)
+            if _event_file_stamp(target.lstat()) != checkpoint["source"]:
+                raise ValueError("編集中に元動画が変更されました")
+            os.replace(temporary, target)
+            replaced = True
+        _event_commit_ledger(roots, ledger_path, virtual, target)
+        with event_trimmer.LOCK:
+            data = event_trimmer.load(path)
+            data["job"]["pending"].append(virtual)
+            data["job"]["checkpoint"] = None
+            data["job"]["edited"] += 1
+            event_trimmer.save(path, data)
+    finally:
+        event_trimmer.cleanup_edit(temporary)
+        if not replaced:
+            event_trimmer.update_job(path, checkpoint=None)
+
+
+def _run_event_trimmer(
+    roots: list[Path], ledger_path: Path, rag_state_path: Path, settings: dict | None, index_lock: int,
+    cancel: threading.Event,
+) -> None:
+    """検索・動画編集・再登録を一件のバックグラウンド処理として進める。"""
+    path = event_trimmer.state_path(ledger_path)
+    error = ""
+    try:
+        from file_manager.content_search import indexer, search
+
+        def edit_matches() -> None:
+            """検索と動画編集を行い、停止時は上書き済み動画の登録へ移る。"""
+            event_trimmer.check_stop(cancel)
+            reference = _event_reference(roots, ledger_path, settings)
+            reference_key = None if settings.get("upload") else ledger_key(roots, settings["reference"])
+            scope_keys, directory = _event_scope(roots, settings.get("scope"))
+            vectors, reference_stamp = _event_reference_vectors(ledger_path, rag_state_path, settings, reference)
+            event_trimmer.check_stop(cancel)
+            event_trimmer.update_job(path, stage="searching", done=0, total=0)
+            last = 0.0
+
+            def search_progress(done: int, total: int) -> None:
+                """全登録ベクトルを調べた件数を画面に出す。"""
+                event_trimmer.check_stop(cancel)
+                nonlocal last
+                now = time.monotonic()
+                if done in (0, total) or now - last >= 1:
+                    event_trimmer.update_job(path, stage="searching", done=done, total=total)
+                    last = now
+
+            matches = search.search_event_videos(
+                vectors, scope_keys, rag_state_path,
+                threshold=settings["threshold"], allow_path=lambda key: key != reference_key, progress=search_progress,
+            )
+            event_trimmer.check_stop(cancel)
+            if _event_file_stamp(reference.stat()) != reference_stamp:
+                raise ValueError("検索中に見本ファイルが変更されました")
+            event_trimmer.update_job(path, stage="editing", done=0, total=len(matches), matched=len(matches))
+            for done, item in enumerate(matches):
+                event_trimmer.check_stop(cancel)
+                try:
+                    _run_event_edit(roots, ledger_path, settings, item, reference, done, len(matches), directory, cancel)
+                except (ExplorerError, OSError, ValueError, sqlite3.Error, subprocess.SubprocessError, KeyError) as exc:
+                    LOGGER.warning("Eventトリマーの動画編集に失敗しました: %s: %s", item["path"], exc)
+                    with event_trimmer.LOCK:
+                        job = event_trimmer.load(path)["job"]
+                        if job.get("checkpoint"):
+                            raise
+                        errors = job["errors"]
+                        if len(errors) < 20:
+                            errors.append(f"{Path(item['path']).name}　{_message(exc)}")
+                        event_trimmer.update_job(path, failed=job["failed"] + 1, errors=errors)
+                event_trimmer.update_job(path, done=done + 1, fraction=0)
+
+        if settings is not None:
+            try:
+                edit_matches()
+            except event_trimmer.StopRequested:
+                pass
+
+        with event_trimmer.LOCK:
+            pending = event_trimmer.load(path)["job"]["pending"]
+        if pending:
+            keys = {ledger_key(roots, virtual): virtual for virtual in pending}
+            progress = {"done": 0, "total": len(keys)}
+            event_trimmer.update_job(path, stage="embedding", current="", **progress)
+
+            def count(values: dict) -> None:
+                """再登録済みの本数と全本数を表示する。"""
+                progress.update(done=values["done"], total=values["total"])
+                event_trimmer.update_job(path, **progress)
+
+            def stage(phase: str, key: str) -> None:
+                """ベクトル生成とインデックス書き込みの段階を表示する。"""
+                event_trimmer.update_job(path, stage=phase, current=keys.get(key, ""), **progress)
+
+            indexed = indexer.run_index(
+                roots, ledger_path, rag_state_path, _extract_comic, count,
+                pending_only=True, only_paths=set(keys), report_stage=stage,
+            )
+            with closing(open_ledger(ledger_path)) as connection:
+                remaining = [
+                    virtual for key, virtual in keys.items()
+                    if connection.execute("SELECT 1 FROM rag_pending WHERE path = ?", (key,)).fetchone()
+                ]
+            event_trimmer.update_job(path, pending=remaining, index_failed=indexed["failed"])
+            if remaining:
+                error = "一部のインデックスを更新できません。登録を再試行できます"
+    except Exception as exc:  # noqa: BLE001  バックグラウンド処理が停止した原因を画面に返す。
+        LOGGER.exception("Eventトリマーの処理が停止しました")
+        error = _message(exc)
+    finally:
+        try:
+            with event_trimmer.LOCK:
+                try:
+                    stage = "error" if error else "stopped" if cancel.is_set() else "done"
+                    event_trimmer.update_job(path, running=False, stage=stage, current="", error=error)
+                finally:
+                    event_trimmer.ACTIVE.pop(path, None)
+        finally:
+            try:
+                os.close(index_lock)
+            finally:
+                REPAIR_LOCK.release()
+
+
+def _event_remove_reference_asset(ledger_path: Path, name: str | None) -> None:
+    """設定から外れた見本・ベクトルを片付け、保存済み設定は保持する。"""
+    if name:
+        try:
+            event_trimmer.reference_file(ledger_path, name).unlink(missing_ok=True)
+        except (OSError, ValueError):
+            LOGGER.exception("Eventトリマーの古い見本ファイルを削除できません")
+
+
+def event_trimmer_action(
+    roots: list[Path], ledger_path: Path, rag_state_path: Path | None, body: dict,
+    *, upload: tuple[str, str] | None = None,
+) -> dict:
+    """設定の保存・削除、個別実行・停止と登録だけの再試行を受け付ける。"""
+    path = event_trimmer.state_path(ledger_path)
+    with event_trimmer.LOCK:
+        data = event_trimmer_status(roots, ledger_path)
+        action = body.get("action")
+        setting_id = body.get("id")
+        setting = next((item for item in data["settings"] if item["id"] == setting_id), None)
+        previous = data["job"]
+        if action == "stop":
+            cancel = event_trimmer.ACTIVE.get(path)
+            if not cancel or not previous or body.get("jobId") != previous.get("jobId"):
+                return data
+            if not cancel.is_set():
+                previous["stopRequested"] = True
+                event_trimmer.save(path, data)
+                cancel.set()
+            return data
+        if (action in {"save", "delete"} and setting and previous and previous["running"]
+                and previous["settingId"] == setting_id):
+            raise ExplorerError("実行中の設定は処理が終わってから変更してください", 409)
+        if action == "save":
+            if setting_id is not None and setting is None:
+                raise ExplorerError("設定が見つかりません", 404)
+            old_upload = setting.get("upload") if setting else None
+            values = event_trimmer.settings_values({**body, "reference": upload[1]} if upload else body)
+            if values["scope"] is not None:
+                _event_scope(roots, values["scope"])
+            if upload:
+                values["upload"] = upload[0]
+            elif body.get("keepUpload") is True and old_upload:
+                values.update(upload=old_upload, reference=setting["reference"])
+            elif body.get("pathInput") is True:
+                values["reference"] = virtual_from_input(roots, values["reference"])
+            reference = _event_reference(roots, ledger_path, values)
+            stamp, content_id = _event_reference_snapshot(reference)
+            embedded = setting.get("embeddedStamp") if setting else None
+            keep_cache = embedded == stamp and setting.get("contentId") == content_id
+            values.update(referenceStamp=stamp, contentId=content_id, embeddedStamp=embedded if keep_cache else None,
+                          ready=keep_cache or _event_reference_registered(rag_state_path, content_id))
+            if setting is None:
+                data["settings"].append({"id": uuid.uuid4().hex, **values})
+            else:
+                data["settings"][data["settings"].index(setting)] = {"id": setting_id, **values}
+            event_trimmer.save(path, data)
+            if old_upload and old_upload != values.get("upload"):
+                _event_remove_reference_asset(ledger_path, old_upload)
+            if setting and not keep_cache:
+                _event_remove_reference_asset(ledger_path, f"{setting_id}.json")
+            return data
+        if action == "delete" and setting is not None:
+            data["settings"].remove(setting)
+            event_trimmer.save(path, data)
+            _event_remove_reference_asset(ledger_path, setting.get("upload"))
+            _event_remove_reference_asset(ledger_path, f"{setting_id}.json")
+            return data
+        if action not in {"run", "retry"} or (action == "run" and setting is None):
+            raise ExplorerError("Eventトリマーの設定または操作が見つかりません", 404)
+        if rag_state_path is None:
+            raise ExplorerError("内容検索は無効です", 503)
+        if path in event_trimmer.ACTIVE or (previous and previous.get("checkpoint")):
+            raise ExplorerError("Eventトリマーの処理中、または中断した編集を確認中です", 409)
+        if action == "retry" and not (previous and previous["pending"]):
+            raise ExplorerError("再登録を待っている動画はありません", 409)
+        if action == "run" and previous and previous["pending"]:
+            raise ExplorerError("編集済みの動画の登録を先に再試行してください", 409)
+        if action == "run":
+            _event_scope(roots, setting.get("scope"))
+        if not REPAIR_LOCK.acquire(blocking=False):
+            raise ExplorerError(BUSY_MESSAGE, 409)
+        index_lock = None
+        try:
+            index_lock = rag_job._try_lock(rag_job.lock_path(rag_state_path))
+            if index_lock is None:
+                raise ExplorerError("RAG登録中です", 409)
+            if action == "run":
+                data["job"] = {
+                    "settingId": setting["id"], "reference": setting["reference"], "running": True, "action": action,
+                    "stage": "reference_check", "done": 0, "total": 0, "matched": 0, "edited": 0, "failed": 0, "index_failed": 0,
+                    "fraction": 0, "current": "", "pending": [], "checkpoint": None, "errors": [], "error": "",
+                }
+            else:
+                previous.update(running=True, stage="embedding", done=0, total=len(previous["pending"]), error="")
+            data["job"].update(jobId=uuid.uuid4().hex, stopRequested=False)
+            event_trimmer.save(path, data)
+            cancel = threading.Event()
+            event_trimmer.ACTIVE[path] = cancel
+            threading.Thread(target=_run_event_trimmer, name="event-trimmer", daemon=True,
+                             args=(list(roots), ledger_path, rag_state_path, setting if action == "run" else None,
+                                   index_lock, cancel)).start()
+        except BaseException:
+            event_trimmer.ACTIVE.pop(path, None)
+            if index_lock is not None:
+                os.close(index_lock)
+            REPAIR_LOCK.release()
+            raise
+        return data
 
 
 class ExplorerRequestHandler(BaseHTTPRequestHandler):
@@ -3493,7 +4546,7 @@ class ExplorerRequestHandler(BaseHTTPRequestHandler):
             self.wfile.write(body)
             return
         if url.path == "/api/sync":
-            self._send_json(200, sync_state())
+            self._send_json(200, sync_state(self.rag_state_path))
             return
         if url.path == "/api/rag/index":
             self._send_json(200, rag_index_state(self.rag_state_path))
@@ -3509,7 +4562,46 @@ class ExplorerRequestHandler(BaseHTTPRequestHandler):
         if url.path in {"/api/search/name", "/api/search/content", "/api/search/similar", "/api/search/groups"}:
             self._handle_search(url.path, query)
             return
+        if url.path == "/api/roots":
+            # 検索結果の表示名は設定から取得し、共有先の稼働状態の確認は一覧側に任せる。
+            self._send_json(200, {"names": [root.name or str(root) for root in self.roots]})
+            return
         try:
+            if url.path == "/api/event-trimmer":
+                self._send_json(200, event_trimmer_status(self.roots, self.ledger_path))
+                return
+            if url.path == "/api/search/shared-groups":
+                directory = self.ledger_path.parent / "similar-group-shares"
+                try:
+                    starred = starred_paths(load_stars(self.stars_path))
+                    star_error = ""
+                except RuntimeError as error:
+                    starred, star_error = {}, str(error)
+                view = load_shared_group_view(directory, _query_value(query, "id"), self.roots, self.ledger_path, starred)
+                if star_error:
+                    view["star_error"] = star_error
+                self._send_json(200, view)
+                return
+            if url.path == "/api/search/shared-results":
+                directory = self.ledger_path.parent / "search-result-shares"
+                self._send_json(200, load_shared_search_result(
+                    directory, _query_value(query, "id"), self.roots, self.ledger_path,
+                ))
+                return
+            if url.path == "/api/tags":
+                selected = query.get("tag", [])
+                try:
+                    data = tag_store.load(self.stars_path)
+                except RuntimeError as error:
+                    self._send_json(500, {"error": str(error)})
+                    return
+                if selected:
+                    with closing(open_ledger(self.ledger_path)) as connection:
+                        result = tag_view(self.roots, connection, data, selected, _query_value(query, "scope"))
+                else:
+                    result = tag_view(self.roots, None, data, [])
+                self._send_json(200, result)
+                return
             if url.path in {"/api/list", "/api/stars", "/api/all"}:
                 # ★の保存ファイルが読めなくても一覧は表示し、理由を添える。
                 star_error = ""
@@ -3524,7 +4616,7 @@ class ExplorerRequestHandler(BaseHTTPRequestHandler):
                             self.roots, connection, _query_value(query, "path"), starred_paths(stars)
                         )
                     elif url.path == "/api/all":
-                        data = list_all_files(self.roots, connection, starred_paths(stars))
+                        data = list_all_files(self.roots, connection, starred_paths(stars), _query_value(query, "scope"))
                     else:
                         data = list_stars(
                             self.roots, connection, stars, _star_level_query(_query_value(query, "level"))
@@ -3574,21 +4666,29 @@ class ExplorerRequestHandler(BaseHTTPRequestHandler):
                 self._send_json(200, locate_path(self.roots, _query_value(query, "path")))
                 return
             if url.path == "/api/info":
-                # プレビューの情報ボタン。★の段階も添える（★を読めなければ「なし」）。
+                # プレビューの情報ボタンに、ファイルに付いたタグの名前も添える。
+                path = _query_value(query, "path")
                 try:
-                    stars = starred_paths(load_stars(self.stars_path))
+                    stored = tag_store.load(self.stars_path)
                 except RuntimeError:
-                    stars = {}
+                    stored = {"stars": []}
+                tags = tag_view(self.roots, None, stored, [])
+                tag_ids = tags["assignments"].get(path, [])
+                names = ", ".join(tag["name"] for tag in tags["tags"] if tag["id"] in tag_ids)
                 connection = open_ledger(self.ledger_path)
                 try:
-                    data = file_info(self.roots, connection, stars, _query_value(query, "path"))
+                    data = file_info(self.roots, connection, {}, path)
                 finally:
                     connection.close()
+                for section in data.get("sections", []):
+                    section["items"] = [("タグ", names or "なし") if label == "★" else (label, value)
+                                        for label, value in section["items"]]
                 self._send_json(200, data)
                 return
             if url.path == "/api/video/repairable":
-                # 再生できなかった動画が修復で直せるか（中身がMPEG-TSか、映像がブラウザ非対応か）と、そのしかた。
-                self._send_json(200, video_repair_info(self.roots, _query_value(query, "path")))
+                self._send_json(200, video_repair_info(
+                    self.roots, _query_value(query, "path"), motion=_query_value(query, "motion") == "1",
+                ))
                 return
             if url.path == "/api/comic/page":
                 try:
@@ -3625,6 +4725,46 @@ class ExplorerRequestHandler(BaseHTTPRequestHandler):
             return
         if self.path in {"/api/search/scope-groups", "/api/search/group-entries"}:
             self._handle_group_search(refresh=self.path == "/api/search/group-entries")
+            return
+        if self.path in {"/api/search/shared-groups", "/api/search/shared-results"}:
+            try:
+                if self.headers.get_content_type() != "application/json":
+                    raise ExplorerError("JSONで共有する結果を指定してください", 415)
+                result = self._read_json(max_size=SHARED_RESULT_BODY_SIZE)
+                if self.path == "/api/search/shared-groups":
+                    directory = self.ledger_path.parent / "similar-group-shares"
+                    if "operations" in result:
+                        result_id = result.get("id")
+                        operations = result["operations"]
+                        if not isinstance(result_id, str) or not isinstance(operations, list):
+                            raise ExplorerError("類似グループの操作結果が不正です")
+                        save_shared_group_operations(directory, result_id, operations)
+                    else:
+                        result_id = save_shared_group_result(directory, result)
+                else:
+                    result_id = save_shared_search_result(self.ledger_path.parent / "search-result-shares", result)
+                self._send_json(200, {"id": result_id})
+            except ExplorerError as error:
+                self._send_json(error.status, {"error": str(error)})
+            except OSError as error:
+                self._send_json(500, {"error": _message(error)})
+            return
+        if self.path == "/api/event-trimmer/upload":
+            self._handle_event_trimmer_upload()
+            return
+        if self.path == "/api/event-trimmer":
+            try:
+                if self.headers.get_content_type() != "application/json":
+                    raise ExplorerError("Eventトリマーの操作はJSONで指定してください", 415)
+                self._send_json(200, event_trimmer_action(
+                    self.roots, self.ledger_path, self.rag_state_path, self._read_json(),
+                ))
+            except ExplorerError as error:
+                self._send_json(error.status, {"error": str(error)})
+            except ValueError as error:
+                self._send_json(400, {"error": str(error)})
+            except (OSError, sqlite3.Error) as error:
+                self._send_json(500, {"error": _message(error)})
             return
         if self.path == "/api/sync":
             try:
@@ -3692,7 +4832,7 @@ class ExplorerRequestHandler(BaseHTTPRequestHandler):
             return
         if self.path not in {
             "/api/delete", "/api/duplicates/delete", "/api/paste", "/api/move", "/api/rename",
-            "/api/stars", "/api/video/repair", "/api/mkdir",
+            "/api/stars", "/api/tags", "/api/video/repair", "/api/mkdir",
         }:
             self.send_error(404)
             return
@@ -3739,6 +4879,8 @@ class ExplorerRequestHandler(BaseHTTPRequestHandler):
                         self.rag_state_path,
                     )
                     self._send_json(200, {"results": results})
+                elif self.path == "/api/tags":
+                    self._send_json(200, tag_action(self.roots, connection, self.stars_path, body))
                 elif self.path == "/api/stars":
                     update_star(
                         self.roots, connection, self.stars_path,
@@ -3751,7 +4893,7 @@ class ExplorerRequestHandler(BaseHTTPRequestHandler):
                     )
                     self._send_json(200, {"path": new_path})
                 elif self.path == "/api/video/repair":
-                    repair_video(self.roots, connection, str(body.get("path", "")))
+                    repair_video(self.roots, connection, str(body.get("path", "")), expected_kind=str(body.get("kind", "")))
                     self._send_json(200, {"ok": True})
                 else:
                     new_path = rename_entry(
@@ -3890,10 +5032,50 @@ class ExplorerRequestHandler(BaseHTTPRequestHandler):
             LOGGER.exception("複数の見本を使う検索に失敗しました")
             self._send_json(503, {"error": f"見本を使って検索できません: {_message(error)}"})
 
-    def _read_json(self) -> dict:
+    def _handle_event_trimmer_upload(self) -> None:
+        """PCから選択した見本を保存し、設定と一緒に確定する。"""
+        from file_manager.content_search.indexer import file_kind
+
+        uploaded = None
+        try:
+            if self.headers.get_content_type() != "application/octet-stream":
+                raise ExplorerError("見本ファイルを読み取れません", 415)
+            length = int(self.headers.get("Content-Length", "0"))
+            if length > MAX_REFERENCE_BODY:
+                raise ExplorerError("見本ファイルの上限は256 MiBです", 413)
+            if length < 1:
+                raise ExplorerError("見本ファイルに内容がありません")
+            name = unquote(self.headers.get("X-Event-Filename", "")).replace("\\", "/").rsplit("/", 1)[-1]
+            if not name or len(name) > 255 or any(ord(char) < 32 for char in name) or file_kind(name) is None:
+                raise ExplorerError("類似検索に使える見本ファイルを選んでください")
+            options = json.loads(unquote(self.headers.get("X-Event-Options", "")))
+            if not isinstance(options, dict) or options.get("action") != "save":
+                raise ExplorerError("Eventトリマーの設定を読み取れません")
+            values = event_trimmer.settings_values({**options, "reference": name})
+            if values["scope"] is not None:
+                _event_scope(self.roots, values["scope"])
+            uploaded = event_trimmer.store_reference(self.ledger_path, Path(name).suffix.casefold(), self.rfile, length)
+            data = event_trimmer_action(self.roots, self.ledger_path, self.rag_state_path, options, upload=(uploaded, name))
+            uploaded = None
+            self._send_json(200, data)
+        except ExplorerError as error:
+            self._send_json(error.status, {"error": str(error)})
+        except ValueError as error:
+            self._send_json(400, {"error": str(error)})
+        except (OSError, sqlite3.Error) as error:
+            self._send_json(500, {"error": _message(error)})
+        finally:
+            _event_remove_reference_asset(self.ledger_path, uploaded)
+
+    def _read_json(self, *, max_size: int = MAX_BODY_SIZE) -> dict:
         """JSON本文を読む。"""
-        length = int(self.headers.get("Content-Length") or 0)
-        if length > MAX_BODY_SIZE:
+        try:
+            length = int(self.headers.get("Content-Length") or 0)
+        except ValueError as error:
+            raise ExplorerError("リクエストのサイズが不正です") from error
+        if length < 0:
+            raise ExplorerError("リクエストのサイズが不正です")
+        if length > max_size:
             raise ExplorerError("リクエストが大きすぎます", 413)
         try:
             data = json.loads(self.rfile.read(length) or b"{}")
@@ -4118,6 +5300,10 @@ def main() -> int:
     ExplorerRequestHandler.stars_path = arguments.stars
     ExplorerRequestHandler.comic_cache_path = arguments.comic_cache
     ExplorerRequestHandler.rag_state_path = arguments.rag_state
+    try:
+        event_trimmer_status(ExplorerRequestHandler.roots, arguments.ledger)
+    except (OSError, ValueError, sqlite3.Error):
+        LOGGER.exception("Eventトリマーの中断状態を確認できません")
     server = ThreadingHTTPServer((arguments.host, arguments.port), ExplorerRequestHandler)
     server.daemon_threads = True
     print(f"ファイルマネージャー: http://localhost:{arguments.port}/")

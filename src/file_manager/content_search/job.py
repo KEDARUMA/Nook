@@ -93,7 +93,7 @@ def start(
     if fd is None:
         return read_status(state_path)
     try:
-        status = {**IDLE_STATUS, "running": True}
+        status = {**IDLE_STATUS, "running": True, "pending_only": pending_only}
         write_status(status_path(state_path), status)
         log = log_path(state_path)
         log.parent.mkdir(parents=True, exist_ok=True)
