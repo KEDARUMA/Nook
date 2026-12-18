@@ -4196,6 +4196,27 @@ elements.settingsButton.addEventListener("click", () => {
   showDialog(elements.settingsDialog);
 });
 
+// 関数: 画面幅やタッチ機能ではなく、スマホのOSを見て案内の種類を選ぶ。
+function homeScreenPlatform(userAgent, mobile) {
+  if (/\biPhone\b|\biPod\b/i.test(userAgent)) return "iphone";
+  if (/\bAndroid\b/i.test(userAgent) && (mobile ?? /\bMobile\b/i.test(userAgent))) return "android";
+  return "";
+}
+
+// 定数: 対応するスマホだけにホーム画面の案内を出す。
+const homeScreenHelpButton = document.getElementById("home-screen-help-button");
+const homeScreenHelpDialog = document.getElementById("home-screen-help");
+const homePlatform = homeScreenPlatform(navigator.userAgent, navigator.userAgentData?.mobile);
+homeScreenHelpButton.hidden = !homePlatform;
+for (const section of homeScreenHelpDialog.querySelectorAll("[data-home-platform]")) {
+  section.hidden = section.dataset.homePlatform !== homePlatform;
+}
+homeScreenHelpButton.addEventListener("click", () => {
+  if (!homePlatform) return;
+  setToolMenuOpen(false);
+  showDialog(homeScreenHelpDialog);
+});
+
 // イベント: 変更した設定を適用して保存する。
 elements.settingsDialog.addEventListener("change", (event) => {
   if (event.target.name === "theme" && THEMES.includes(event.target.value)) applyTheme(event.target.value);

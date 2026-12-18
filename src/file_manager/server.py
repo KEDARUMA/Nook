@@ -89,6 +89,11 @@ STATIC_FILES = {
     "/icons.js": ("icons.js", "text/javascript; charset=utf-8"),
     "/tags.js": ("tags.js", "text/javascript; charset=utf-8"),
     "/i18n.js": ("i18n.js", "text/javascript; charset=utf-8"),
+    "/favicon.ico": ("favicon.ico", "image/x-icon"),
+    "/nook-icon.png": ("nook-icon.png", "image/png"),
+    "/nook-app-icon-180.png": ("nook-app-icon-180.png", "image/png"),
+    "/nook-app-icon-192.png": ("nook-app-icon-192.png", "image/png"),
+    "/nook-app-icon-512.png": ("nook-app-icon-512.png", "image/png"),
     "/manifest.webmanifest": ("manifest.webmanifest", "application/manifest+json; charset=utf-8"),
     "/vendor/anvaka-panzoom.min.js": ("vendor/anvaka-panzoom.min.js", "text/javascript; charset=utf-8"),
 }

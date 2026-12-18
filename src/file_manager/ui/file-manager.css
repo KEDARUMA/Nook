@@ -2378,6 +2378,19 @@ body.view-grid .file-table tbody tr.folder-thumb .thumb {
   width: min(560px, calc(100vw - 32px));
 }
 
+/* スマホのホーム画面に追加する操作を、順番に読みやすくする。 */
+.home-screen-steps h3 {
+  font-size: 1em;
+}
+
+.home-screen-steps ol {
+  padding-inline-start: 1.5em;
+}
+
+.home-screen-steps li + li {
+  margin-block-start: 0.6em;
+}
+
 .info-head {
   display: flex;
   align-items: center;

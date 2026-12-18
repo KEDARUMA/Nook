@@ -4,8 +4,10 @@
     <meta charset="utf-8" />
     <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover" />
     <title>Nook</title>
+    <link rel="icon" href="/nook-icon.png?v=2d8a3747e241" type="image/png" sizes="32x32" />
     <!-- ホーム画面に追加して開くと、アドレスバーなしの全画面で表示する（iPhoneはSafariが全画面に非対応のため） -->
     <link rel="manifest" href="/manifest.webmanifest" />
+    <link rel="apple-touch-icon" href="/nook-app-icon-180.png" sizes="180x180" />
     <meta name="apple-mobile-web-app-capable" content="yes" />
     <meta name="mobile-web-app-capable" content="yes" />
     <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent" />
@@ -89,6 +91,7 @@
             <button id="event-trimmer-button" class="tool-menu-item" type="button" role="menuitem">Eventトリマー</button>
             <button id="duplicates-button" class="tool-menu-item" type="button" role="menuitem">同一ファイルの削除</button>
             <button id="similar-groups-button" class="tool-menu-item" type="button" role="menuitem">類似ファイルをグループ表示</button>
+            <button id="home-screen-help-button" class="tool-menu-item" type="button" role="menuitem" hidden>ホーム画面に追加</button>
             <button id="settings-button" class="tool-menu-item" type="button" role="menuitem">設定</button>
           </div>
         </div>
@@ -397,6 +400,32 @@
           <button value="close" type="submit" class="info-close" aria-label="閉じる" title="閉じる"><svg class="overlay-icon" data-icon="close" aria-hidden="true"></svg></button>
         </div>
         <div id="info-body" class="info-body"></div>
+      </form>
+    </dialog>
+    <!-- スマホからNookをホーム画面に追加する手順。 -->
+    <dialog id="home-screen-help" class="dialog info-dialog" aria-labelledby="home-screen-help-title">
+      <form method="dialog">
+        <div class="info-head">
+          <h2 id="home-screen-help-title">ホーム画面に追加</h2>
+          <button value="close" type="submit" class="info-close" aria-label="閉じる" title="閉じる"><svg class="overlay-icon" data-icon="close" aria-hidden="true"></svg></button>
+        </div>
+        <section class="home-screen-steps" data-home-platform="iphone" hidden>
+          <h3>iPhone (Safari)</h3>
+          <ol>
+            <li>SafariでNookを開き、「共有」をタップします。</li>
+            <li>メニューを下にスクロールして「ホーム画面に追加」を選びます。</li>
+            <li>「ウェブアプリとして開く」が表示されたらオンにして、「追加」をタップします。</li>
+          </ol>
+        </section>
+        <section class="home-screen-steps" data-home-platform="android" hidden>
+          <h3>Android (Chrome)</h3>
+          <ol>
+            <li>ChromeでNookを開き、アドレスバーの横にある「︙」をタップします。</li>
+            <li>「ホーム画面に追加」または「インストールしてショートカットを作成」を選びます。</li>
+            <li>「ショートカットを作成」または「インストール」を選び、画面の指示に従います。</li>
+          </ol>
+        </section>
+        <p>追加したアイコンからNookを開けます。</p>
       </form>
     </dialog>
     <!-- 設定。変更はこのブラウザーに保存する。 -->
