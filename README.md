@@ -1,169 +1,247 @@
+<p align="right"><strong>English</strong> / <a href="README-ja.md">日本語</a></p>
+
+![Nook helps you browse and organize NAS photos, videos, and comics on a PC or phone](docs/images/nook-hero-en.png)
+
 # Nook
 
-Nook（ヌック）は、NASにため込んだ画像・動画・コミックをブラウザーで見ながら整理できるファイルマネージャーです。何万件もあるファイルから、同じもの、似ているもの、もう一度見たいものを探せます。
+Nook is a browser-based file manager for the photos, videos, and comics you've accumulated on your NAS. Find exact duplicates, similar files, and things you want to revisit, even across tens of thousands of files.
 
-**サーバーの動作には Windows、WSL 2、CUDA対応のNVIDIA製グラフィックボードが必須です。** 閲覧や整理は、同じLANにあるPCやスマートフォンのブラウザーからも行えます。
+**The server requires Windows, WSL 2, and a CUDA-capable NVIDIA graphics card.** You can browse and organize files from a PC or phone on the same LAN.
 
-## NASのファイルをどう整理できるか
+## Features
 
-- **重複を減らす。** 内容が同一のファイルを検出して重複を削除できます。似ている画像や動画はグループに並べ、プレビューで見比べて残すものを選べます。
-- **フォルダーをまたいで分類する。** 画像や動画を見本に似たファイルを探し、シリーズやテーマに合わせて複数のタグをまとめて付けられます。タグを組み合わせて絞り込めます。
-- **開いたまま整理する。** 画像や動画のプレビュー、コミックのビューアーから、ファイルを移動・コピーしたり、タグを編集したりできます。
-- **数万件を超えるファイルを扱う。** ローカルのファイル台帳を使って一覧を表示し、同期時に更新分を反映します。
+1. **Browse your NAS.** Browse tens of thousands of photos, videos, and comics in a list or thumbnail grid. The 2×2 and 3×3 thumbnails show representative video scenes or comic pages so you can scan a file before opening it.
+2. **Preview media.** View images and videos in place. Switch comics between two-page spreads and single pages. Play through the current list in order or shuffle it.
+3. **Manage files.** Copy, move, rename, delete, and tag files from the list or preview.
+4. **Search names and content.** Use keywords to search file names or what's shown in images and videos. You can also search using a reference image or video.
+5. **Find similar files.** Use a reference image or video to find similar files. Group similar files together and compare them in the preview.
+6. **Remove duplicates.** Detect files with identical contents, review the candidates, and remove duplicates in bulk.
+7. **Manage tags.** Apply tags to multiple files at once and combine tags to narrow the list. Set the text color and background pattern for each tag.
+8. **Share search results.** Copy a URL to a search result or group of similar files and open it on another device that can reach the same server.
+9. **Edit and repair videos.** Use Event trimmer to remove a time range from videos that match your reference. Nook can also split long videos and repair videos that won't play.
+10. **Use a PC or phone.** Browse and organize files in a browser. On phones, open the toolbar menu for instructions on adding Nook to your home screen.
+11. **Switch app languages.** Choose from 12 interface languages in Settings. Japanese is the default.
 
-![PCで画像・動画・フォルダーのサムネイルを並べたグリッド表示](docs/images/explorer-grid.png)
+## System requirements
 
-## 動作環境
-
-| 項目 | 要件 |
+| Item | Requirement |
 | --- | --- |
-| サーバーPC | WindowsとWSL 2。専用のUbuntu 24.04.5ディストリビューション `Argonaut` を使います |
-| GPU | CUDA対応のNVIDIA製グラフィックボードと、CUDA 12.8に対応するWindows用NVIDIAドライバー。WSLではWindows側のドライバーを使います |
-| 保存先 | リポジトリは `D:\Workshop\Argonaut` のようなドライブ文字付きのローカルパスに置きます。WSL仮想ディスク、モデル、検索データを保存する空き容量が必要です |
-| NAS | WindowsからアクセスできるSMB共有。共有上で移動・コピー・削除するには、操作に応じた権限が必要です |
-| 初回セットアップ | Ubuntuイメージ、Pythonの依存関係、モデルを取得するためのインターネット接続が必要です |
+| Server PC | Windows with WSL 2. Nook uses a dedicated Ubuntu 24.04.5 distribution named `Argonaut`. |
+| GPU | A CUDA-capable NVIDIA graphics card and a Windows NVIDIA driver that supports CUDA 12.8. WSL uses the Windows driver. |
+| Storage | Put the repository on a local drive with a drive letter, such as `D:\Workshop\Argonaut`. Allow space for the WSL virtual disk, models, and search data. |
+| NAS | An SMB share accessible from Windows. To move, copy, or delete files, the account used for the share needs the corresponding permissions. |
+| First-time setup | Internet access to download the Ubuntu image, Python dependencies, and models. |
 
-動作確認環境は Windows 11（OSビルド 10.0.26200.9168）、WSL 2.4.10、GeForce RTX 3070 8 GB、NVIDIAドライバー 595.95 です。
+Tested on Windows 11 (OS build 10.0.26200.9168), WSL 2.4.10, a GeForce RTX 3070 with 8 GB of VRAM, and NVIDIA driver 595.95.
 
-## セットアップと起動
+## Setup and startup
 
-### 1. NASの共有を設定する
+### 1. Get Nook
 
-PowerShellでリポジトリのルートを開きます。初回は [設定例](.env.example) をリポジトリ直下の `.env` にコピーします。
+On a Windows PC with Git installed, open PowerShell in the folder where you want to keep Nook and run the following commands.
+
+```powershell
+git clone https://github.com/KEDARUMA/Nook.git
+cd Nook
+```
+
+### 2. Configure the NAS shares
+
+Copy the [example configuration](.env.example) to `.env` in the repository root, then edit the values for your NAS.
 
 ```powershell
 Copy-Item .env.example .env
 ```
 
-| 設定 | 内容 | 記入例 |
+| Setting | Purpose | Example |
 | --- | --- | --- |
-| `SHARE_DEVICES` | NAS共有のUNCパス。スラッシュ区切りで記述 | `//fileserver/share1` |
-| `SHARE_MOUNTS` | WSL内のマウント先。共有と同じ順で指定 | `/mnt/share1` |
-| `SEARCH_ROOTS` | RAGの登録・検索対象 | `/mnt/share1/media` |
-| `EXPLORER_ROOTS` | ファイルマネージャーのルートに表示するフォルダー。省略時は `SEARCH_ROOTS` | `/mnt/share1/media` |
+| `SHARE_DEVICES` | UNC paths to the NAS shares, using forward slashes | `//fileserver/share1` |
+| `SHARE_MOUNTS` | Mount points in WSL, in the same order as the shares | `/mnt/share1` |
+| `SEARCH_ROOTS` | Folders to index and search with RAG | `/mnt/share1/media` |
+| `EXPLORER_ROOTS` | Folders displayed at the root of the file manager. Defaults to `SEARCH_ROOTS` | `/mnt/share1/media` |
 
-複数の値は `|` で区切ります。`.env` はGit管理の対象外です。
+Separate multiple values with `|`. Git ignores `.env`.
 
-### 2. 専用WSL環境を構築する
+### 3. Set up the dedicated WSL environment
 
-事前に `wsl.exe --version`、`wsl.exe --status`、`nvidia-smi` でWSL 2とGPUを確認します。`wsl.exe --help` で `--install --from-file`、`--manage`、`--cd` が使えることを確認してください。NVIDIAドライバーはWindows側に入れます。
+Check WSL 2 and the GPU with `wsl.exe --version`, `wsl.exe --status`, and `nvidia-smi`. Run `wsl.exe --help` and check that `--install --from-file`, `--manage`, and `--cd` are available. Install the NVIDIA driver on Windows.
 
 ```powershell
 & .\scripts\recreate.ps1 -RunSmokeTest
 ```
 
-専用の `Argonaut` ディストリビューションを `.wsl\Argonaut\` に登録し、Python環境、FFmpeg、モデル、Qdrantを準備します。NAS共有は `/etc/fstab` に登録され、起動時にマウントされます。`-RunSmokeTest` は同じ環境でTXT・画像・動画の登録と検索を確認します。既存の `Argonaut` を利用する場合は、スクリプトが登録先を照合します。
+The script registers the dedicated `Argonaut` distribution under `.wsl\Argonaut\` and sets up Python, FFmpeg, the models, and Qdrant. It adds the NAS shares to `/etc/fstab` so they mount at startup. `-RunSmokeTest` checks that the environment can index and search text, images, and videos. If `Argonaut` already exists, the script verifies its registered location before reusing it.
 
-### 3. ファイルマネージャーを開く
+### 4. Open the file manager
 
 ```powershell
 & .\scripts\start-file-manager.ps1
 ```
 
-ブラウザーで `http://localhost:8766/` を開き、上部の︙から「同期」を実行します。同期でファイル台帳にNASの内容が反映されます。「RAG登録」は台帳全体と照合し、登録漏れをまとめて処理します。内容検索・類似検索を使うには、対象ファイルのRAG登録が必要です。初回はファイル数に応じて時間がかかり、以後は同期で追加・更新・削除された分を反映します。
+Open `http://localhost:8766/` in your browser and choose **Sync** from the toolbar's **⋮** menu. Sync reflects NAS additions, updates, and deletions in the file ledger and automatically makes the corresponding changes to the RAG index. The first sync can take some time. Files become available in content and similarity searches as indexing finishes.
 
-### 4. スマートフォンや別のPCから開く
+To catch up on missed registrations, choose **RAG registration** from the same menu. It checks the entire ledger against the index.
 
-管理者として起動したPowerShellで実行します。表示されたWindows PCのLANアドレスを、同じLANにある端末のブラウザーで開きます。
+### 5. Open Nook on a phone or another PC
+
+Run the following in an administrator PowerShell window. On another device on the same LAN, open the Windows PC's LAN URL printed by the script.
 
 ```powershell
 & .\scripts\enable-lan-file-manager.ps1
 ```
 
-このスクリプトはポート転送と、同じサブネットからの受信を許可するファイアウォール規則を設定します。ファイルマネージャーにはログイン認証がないため、信頼できるLAN内で利用してください。設定解除は `.\scripts\enable-lan-file-manager.ps1 -Remove`、ポートの変更は起動・LAN設定の両方で `-Port` を指定します。
+The script sets up port forwarding and a firewall rule for the local subnet. The file manager has no login, so use it on a trusted LAN. To undo the setup, run `.\scripts\enable-lan-file-manager.ps1 -Remove`. To use a different port, pass the same `-Port` value to both the startup and LAN setup scripts.
 
-<img src="docs/images/mobile-grid-portrait.png" width="260" alt="スマートフォンの縦持ちで画像や動画を見渡せるグリッド表示">
+## Menus and controls
 
-## ファイルの探し方と整理
+### The ⋮ menu at the top right of the file list
 
-| やりたいこと | 操作 |
+![Items in the file list's top-right menu](docs/images/nook-toolbar-menu-en.png)
+
+| Menu item | Action |
 | --- | --- |
-| 内容が同じファイルを整理する | 上部の︙から「同一ファイルの削除」を開く |
-| 似た画像・動画をまとめて見比べる | 上部の︙から「類似ファイルをグループ表示」を開く |
-| 1件を見本に類似ファイルを探す | ファイルの︙から「似たものを検索」を選ぶ |
-| ファイル名や内容を言葉で探す | 虫眼鏡ボタンで検索を開き、「すべて」「ファイル名」「内容」のタブを切り替える |
-| フォルダー内の全ファイルを一つの一覧で見る | 検索で対象フォルダーを選び、検索語と見本を空のまま実行する |
-| 検索結果や類似グループを別端末で開く | 上部の︙から「現在のURLをコピー」を選び、同じサーバーにアクセスできる端末で開く |
+| Copy current URL | Copies the URL of the open folder, search result, or group of similar files. Open it on any device that can reach the same Nook server. |
+| Sync | Updates the file ledger and search index to reflect NAS changes. |
+| RAG registration | Checks the entire ledger and indexes files missing from content or similarity search. |
+| Repair | Repairs selected videos in bulk, or eligible videos under the current folder. |
+| Split videos longer than 10 minutes | Splits eligible long videos at scene boundaries. |
+| Event trimmer | Removes a specified time range from videos that match a reference, with time measured from the start of each video. It overwrites the original files and updates the search index. |
+| Remove exact duplicates | Finds files with identical contents and removes duplicates. |
+| Group similar files | Groups similar images and videos so you can compare them. |
+| Add to Home Screen | Shows how to add Nook to your phone's home screen. |
+| Settings | Changes the interface language and other app settings. |
 
-検索範囲は現在のフォルダー、フォルダーツリー、最近使ったフォルダー、または「ルート（全共有フォルダー）」から選べます。ファイルを複数選択・ドロップするか、「類似検索の設定」の「🗝️見本を使用」から見本を選べます。類似度のしきい値は見本を使う検索で設定できます。検索語も指定すると、ファイル名または内容が検索語に一致する類似ファイルに絞り込めます。
+An Event trimmer preset stores a reference file, target folder, similarity threshold (default 0.99), and time range to remove. Nook indexes the reference if needed when the preset runs and cuts at keyframes without re-encoding. Stopping removes temporary files from edits that haven't been applied and lets index updates finish for files already overwritten.
 
-内容検索で一致した動画は該当時刻から、PDFやコミック書庫は該当ページから開けます。検索と類似グループの結果はサーバーに保存され、共有URLや再読み込みから復元できます。検索結果のURLには現在のタブと並べ替えも反映されます。
+### Right-click or open an item's ⋮ menu
 
-### タグで分類する
+Right-click a file or folder, or select **⋮** on its row or thumbnail. The available actions depend on the item type and the current view. Press Esc or click or tap outside either menu to close it.
 
-ファイルの︙やプレビューで「タグを編集」を開き、タグを付け外しします。複数ファイルをチェックした状態で選択中の1件から開けば、チェックしたファイルに一括で反映されます。既存の★・1〜10・🗝️はタグとして引き継がれます。
+![Actions in the right-click and per-item menus](docs/images/nook-file-menu-en.png)
 
-タグ一覧は名前で検索し、ABC順・逆順・利用履歴順で並べ替えられます。タグの色や背景を編集でき、一覧では「タグ」列、グリッドではサムネイルの左上に表示されます。タグはサーバーに保存され、移動・リネーム先に引き継がれます。コピー先のタグは別途設定できます。
-
-上部の「タグで絞り込む」では、チェックしたすべてのタグが付いたファイルを、選択先のフォルダー以下から表示します。チェックを変えると一覧に即時反映され、すべて外すと元の一覧へ戻ります。
-
-### プレビューから操作する
-
-リストと2×2・3×3のグリッドを切り替えられます。動画は場面ごとのサムネイルから内容を確認できます。コミックは見開き・1ページ表示、ページ選択、縦・横フィットに対応します。動画は速度切り替え、10秒・30秒送り、一覧の連続・ランダム再生に対応します。
-
-移動・コピーの宛先は、旗ボタンや操作ボタンの右クリック・長押しで選べます。ブックマークには表示中の場所や選択状態を保存できます。上部と各ファイルの︙は、Escやメニュー外のクリック・タップで閉じます。スピナーの進捗は、PCではマウスを重ね、スマートフォンではタップして確認できます。
-
-![コミックビューアーの見開き表示](docs/images/explorer-comic.png)
-
-### 動画の一括編集と修復
-
-- **Eventトリマー。** 上部の︙で見本ファイル、対象フォルダー、検索しきい値（既定値は0.99）、削除開始・終了時刻を設定します。時刻は各動画の先頭を0秒として指定します。保存した設定ごとに実行でき、見本のエンベディングが必要なら自動で行います。
-- **カットと停止。** 一致した動画は再エンコードせず、キーフレームに合わせてカットします。先頭から削る場合、指定範囲内に切れる位置がなければ終了時刻の次のキーフレームまで削ります。検証に通った動画はNAS上の元ファイルを上書きし、検索インデックスを更新します。停止すると上書き前の編集を中断して一時ファイルを削除し、上書き済みの動画はインデックス更新まで行います。登録に失敗した場合は再登録できます。
-- **修復。** ファイルの︙で個別に、上部の︙で一括実行できます。再生できない形式やフレーム間隔が乱れるMP4を対象にし、個別修復では周期的に動きが偏る区間の補間にも対応します。フレーム時刻の補正や補間は映像を再エンコードします。
-- **長い動画の分割。** 上部の︙から「10分以上の動画を分割」を実行できます。
-
-ファイル削除はゴミ箱を経由しません。Eventトリマーは設定行の「実行」を押すと編集が始まります。実行前に対象フォルダーと削除範囲を確認してください。
-
-## 運用と開発
-
-### 保存場所と構成
-
-| 内容 | 保存先・構成 |
+| Menu item | Action |
 | --- | --- |
-| メディア原本 | `.env` で指定したNAS共有 |
-| WSL環境 | `.wsl\Argonaut\ext4.vhdx`。Ubuntuイメージは `.bootstrap\` |
-| ランタイムデータ | WSL内の `/home/argonaut/runtime/`。Python環境、モデル、キャッシュ、ログ、一時ファイル、各種状態を保存 |
-| ファイル台帳 | `/home/argonaut/runtime/file_ledger.sqlite3`。一覧・操作に使用。手動の台帳更新は `scripts/update-ledger.py` |
-| ファイルマネージャーの検索 | `/home/argonaut/runtime/explorer_rag.sqlite3` とQdrantの `explorer_multimodal` コレクション |
-| 実装 | [ファイルマネージャー](src/file_manager/)、[プレビュー](src/viewer/)、[RAG・CLI](src/rag/)、[セットアップ・運用スクリプト](scripts/) |
+| Edit tags | Adds or removes tags. Check multiple files and open this action on one of the checked files to edit their tags together. |
+| Copy to destination / Move to destination | Copies or moves items to the chosen destination. Right-click or press and hold the action to choose from recent destinations. |
+| Delete | Removes the selected item from the NAS without sending it to the Recycle Bin. |
+| Rename | Changes a file or folder name. |
+| Search for similar items | Uses a supported file as the reference for a similarity search. |
+| Open the location folder | Opens the original folder from search results or a group of similar files. |
+| Add folder | Creates a folder inside the selected folder. |
+| View files on Windows / Open a folder in Windows | Opens File Explorer on the Windows PC running Nook. For a file, File Explorer opens its parent folder and selects it. |
+| Details | Shows information such as size and last modified time. |
+| Repair | Repairs an eligible video. You can also run it on several selected files. |
 
-ファイル台帳に載るファイルが一覧の対象です。NAS側からファイルを追加・変更した場合は「同期」で反映します。ファイルマネージャー上の移動・削除などは共有上のファイルと台帳に反映します。
+### File manager toolbar
 
-内容検索は Jina CLIP v2 を使い、テキスト・画像・動画フレームなどを1024次元のベクトルに変換します。ベクトルはWSL内のQdrant Serverにfloat16で保存します。内容登録の対象はTXT、画像（JPG・PNG・GIF・WebP・BMP）、動画、PDF、コミックなどの書庫です。動画のフレーム抽出にはFFmpegとPySceneDetect、PDFのページ画像化にはpypdfium2を使用します。
+![File manager toolbar icons for navigation, file operations, search, tags, bookmarks, and view modes](docs/images/nook-header-buttons-en.png)
 
-WSL内でPython 3.12とCUDA 12.8版PyTorchを使います。Python依存関係は [requirements.lock](requirements.lock)、モデルと補助コードのリビジョンは [model-cache.json](model-cache.json) に固定しています。セットアップ後のモデル実行では取得済みのキャッシュを使います。
+| Button | Action |
+| --- | --- |
+| Sidebar | Opens or closes the folder tree. |
+| Back | Returns to the previous location. |
+| Copy to destination / Move to destination | Copies or moves the checked items to the chosen destination. Right-click or press and hold to open the destination history. |
+| Make it a destination | Sets the current folder as the destination for copy or move. Right-click or press and hold to choose a recent destination. |
+| Search | Searches file names or content by keyword. Select or drop a reference image or video to search for similar files. |
+| Filter by tag | Immediately shows files under the selected folder that have all checked tags. Clear all tags to return to the original list. |
+| Bookmarks | Saves the current location and file selection so you can reopen them later. |
+| Delete | Deletes checked items. Right-click or press and hold to delete the current folder. |
+| View mode | Switches between list, 2×2 grid, and 3×3 grid views. |
+| Menu | Opens the top-right **⋮** menu. |
 
-RAG登録は別プロセスで実行します。進捗はランタイムの `explorer_rag_index.json`、ログは `logs/explorer-rag-index.log` に記録されます。途中で止まった場合は、次の登録で未処理分を進められます。モデルやQdrantを利用できない場合も、ファイル名検索は使えます。
+Run a search with no keywords or references to list every file under the target folder. From a content search result, you can open a video at the matching time or a PDF or comic archive at the matching page. Hover over a progress spinner on desktop or tap it on mobile to see how far the task has progressed.
 
-### コマンドでの確認
+### Preview controls
 
-次のコマンドは専用WSL内で、リポジトリのルートから実行します。
+**Video**
+
+![Controls at the top left, right side, center, and bottom of the video preview](docs/images/nook-video-buttons-en.png)
+
+| Button | Action |
+| --- | --- |
+| Picture-in-picture | Opens the video in a small floating window in supported browsers. |
+| Continuous playback / Toggle continuous playback | Turns continuous playback on or off and lets you choose between repeating one item, playing the list in order, and shuffling it. |
+| Playback speed | Changes video playback speed. |
+| Previous item / Next item | Opens the previous or next item in the list. |
+| Play / pause, skip forward / back | Plays or pauses the video, or jumps 10 or 30 seconds in either direction. |
+| Playback position | Moves to a specific time on the seek bar. |
+| Mute / volume | Mutes or unmutes audio and adjusts the volume. |
+| Fullscreen / windowed | Switches between in-page and fullscreen viewing. |
+| Close | Closes the preview and returns to the list. |
+| Edit tags, rename, copy, move, delete, details | Organizes the open file or shows its details directly from the preview. |
+
+**Images and comics**
+
+![Image and comic preview controls for layout, page selection, tap areas, playback, and file actions](docs/images/nook-reader-buttons-en.png)
+
+| Button | Action |
+| --- | --- |
+| Fit width / fit height | Fits an image or page to the width or height of the preview. |
+| Two-page / single-page view | Switches between two-page spreads and single comic pages. |
+| Page selection | Jumps to a comic page from a list of thumbnails. |
+| Tap area settings | Assigns actions to screen areas, such as turning the page or showing the menu. |
+| Fullscreen / normal view, close | Switches display modes or closes the preview. |
+| Previous item / Next item | Opens the previous or next file in the list. |
+| Continuous playback / Toggle continuous playback | Turns automatic advance on or off and changes the playback order. |
+| Edit tags, rename, copy, move, delete, details | Organizes the open image or comic or shows its details. |
+
+## Operations and development
+
+### Storage and source layout
+
+| Item | Location |
+| --- | --- |
+| Original media | NAS shares configured in `.env` |
+| WSL environment | `.wsl\Argonaut\ext4.vhdx` |
+| Ubuntu image | `.bootstrap\ubuntu-24.04.5-wsl-amd64.wsl`, used when registering the dedicated WSL distribution |
+| Runtime data | `/home/argonaut/runtime/` in WSL contains the Python environment, models, caches, logs, temporary files, and application state |
+| File ledger | `/home/argonaut/runtime/file_ledger.sqlite3` backs the list and file operations. Update it manually with `scripts/update-ledger.py` |
+| File manager search | `/home/argonaut/runtime/explorer_rag.sqlite3` and the Qdrant `explorer_multimodal` collection |
+| Tag definitions and assignments | `/home/argonaut/runtime/ui_stars.json` |
+| Shared search results and similarity groups | `/home/argonaut/runtime/search-result-shares/` and `/home/argonaut/runtime/similar-group-shares/` |
+| Event trimmer settings and uploaded references | `/home/argonaut/runtime/event-trimmer.json` and `/home/argonaut/runtime/event-trimmer-references/` |
+| Qdrant data | `/home/argonaut/runtime/qdrant-server/storage/` |
+| Source code | [File manager](src/file_manager/), [preview](src/viewer/), [RAG and CLI](src/rag/), [setup and operations scripts](scripts/) |
+
+The file manager lists the files in its ledger. Use **Sync** to pick up changes made directly on the NAS. Moves, deletions, and other file manager actions update both the share and the ledger.
+
+Content search uses Jina CLIP v2 to turn text, images, and video frames into 1,024-dimensional vectors. Qdrant Server stores them as float16 in WSL. Nook indexes TXT files, images (JPG, PNG, GIF, WebP, and BMP), videos, PDFs, and archives such as comic books. Video frame extraction uses FFmpeg and PySceneDetect. PDF pages are rendered with pypdfium2.
+
+WSL runs Python 3.12 and the CUDA 12.8 build of PyTorch. [requirements.lock](requirements.lock) pins the Python dependencies, and [model-cache.json](model-cache.json) pins the models and supporting code. After setup, the models load from the local cache.
+
+RAG registration runs in a separate process. The runtime directory contains progress in `explorer_rag_index.json` and logs in `logs/explorer-rag-index.log`. If registration stops, run it again to process the remaining files. File name search is available even if the model or Qdrant is unavailable.
+
+### Command-line checks
+
+Run these commands from the repository root inside the dedicated WSL distribution.
 
 ```sh
-# 同梱のTXT・画像・動画を登録して、独立したRAG検索用のインデックスを作成
+# Index the bundled text, images, and videos for standalone RAG search
 /home/argonaut/runtime/.venv/bin/python src/rag/index.py data/rag-test-data
 
-# モデル・CUDA・Qdrantを使ったスモークテスト
+# Smoke test the model, CUDA, and Qdrant
 /home/argonaut/runtime/.venv/bin/python scripts/smoke-test.py
 
-# リポジトリのテストを実行
+# Run the repository tests
 /home/argonaut/runtime/.venv/bin/python -B -m unittest discover -s tests -v
 ```
 
-同梱データのインデックスは各PCのWSL内に生成されます。日常の登録には差分更新を使います。`--rebuild` は既存のコレクションを作り直すオプションです。
+The bundled data is indexed incrementally in the standalone `rag_multimodal` collection in each PC's WSL environment. The file manager uses `explorer_multimodal`.
 
-Codex CLIにセットアップを依頼する場合は、PowerShellでリポジトリのルートから実行できます。
+`src/rag/index.py --rebuild` clears the entire standalone RAG collection and its registration history, then rebuilds it from the specified folders. If you pass only the bundled test folder, the rebuilt collection contains only the bundled data.
+
+To have Codex CLI set up the environment, run this in PowerShell from the repository root.
 
 ```powershell
 $OutputEncoding = [System.Text.UTF8Encoding]::new($false)
-Get-Content .\README.md -Raw -Encoding UTF8 | codex exec -C . "READMEの手順に従って前提条件を確認し、環境をセットアップしてください。スモークテストと同梱テストデータの登録も実行してください。前提条件が不足している場合は、不足項目を報告してください。"
+Get-Content .\README.md -Raw -Encoding UTF8 | codex exec -C . "Check the prerequisites and set up the environment using the README. Run the smoke test and index the bundled test data. Report any missing prerequisites."
 ```
 
-## ライセンスと参照先
+## License and references
 
-プロジェクトで作成したコードと文書は [MITライセンス](LICENSE) です。第三者のモデル・ライブラリ・素材にはそれぞれの条件が適用されます。検索に使う Jina CLIP v2 は CC BY-NC 4.0 で提供されており、利用は非商用に限られます。画面アイコンには Material Symbols を使用しています。 [Jina CLIP v2モデルカード](https://huggingface.co/jinaai/jina-clip-v2)・[Material Symbols](https://github.com/google/material-design-icons)
+Project code and documentation are available under the [MIT License](LICENSE). Third-party models, libraries, and assets have their own terms. Search uses Jina CLIP v2, which is available under CC BY-NC 4.0 for noncommercial use. The interface uses Material Symbols. [Jina CLIP v2 model card](https://huggingface.co/jinaai/jina-clip-v2) · [Material Symbols](https://github.com/google/material-design-icons)
 
-- [Microsoft WSL基本コマンド](https://learn.microsoft.com/en-us/windows/wsl/basic-commands)
-- [NVIDIA CUDA on WSLガイド](https://docs.nvidia.com/cuda/wsl-user-guide/)
-- [CUDA 12.8のドライバー要件](https://docs.nvidia.com/cuda/archive/12.8.0/cuda-toolkit-release-notes/)
-- [Ubuntu 24.04 WSLイメージ](https://releases.ubuntu.com/noble/)
+- [Microsoft WSL basic commands](https://learn.microsoft.com/en-us/windows/wsl/basic-commands)
+- [NVIDIA CUDA on WSL guide](https://docs.nvidia.com/cuda/wsl-user-guide/)
+- [CUDA 12.8 driver requirements](https://docs.nvidia.com/cuda/archive/12.8.0/cuda-toolkit-release-notes/)
+- [Ubuntu 24.04 WSL images](https://releases.ubuntu.com/noble/)
