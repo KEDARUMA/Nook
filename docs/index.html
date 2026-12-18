@@ -1,0 +1,81 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="description" content="Nook is a self-hosted file manager for organizing photos, videos, and comics on a NAS.">
+  <meta property="og:type" content="website">
+  <meta property="og:title" content="Nook — Organize your NAS media">
+  <meta property="og:description" content="Preview, search, tag, and deduplicate your NAS photos, videos, and comics from a browser.">
+  <meta property="og:image" content="https://kedaruma.github.io/Nook/images/nook-hero-en.png">
+  <title>Nook — Organize your NAS media</title>
+  <style>
+    :root { color-scheme: dark; font-family: system-ui, sans-serif; color: #f3eee4; background: #171513; }
+    * { box-sizing: border-box; }
+    body { margin: 0; line-height: 1.6; }
+    a { color: #ffce73; text-underline-offset: .2em; }
+    a:focus-visible { outline: 2px solid #ffce73; outline-offset: 5px; }
+    header, main, footer { width: min(72rem, calc(100% - 2.5rem)); margin-inline: auto; }
+    header { display: flex; align-items: center; justify-content: space-between; gap: 1rem; padding-block: 1.25rem; border-bottom: 1px solid #494037; }
+    header strong { font-size: 1.35rem; letter-spacing: .02em; }
+    nav, .actions { display: flex; flex-wrap: wrap; gap: .8rem 1.25rem; align-items: center; }
+    .hero { padding-block: clamp(2rem, 6vw, 4.5rem) 2rem; }
+    h1, h2 { line-height: 1.13; }
+    h1 { margin: 0; max-width: 18ch; font-size: clamp(2rem, 6vw, 4.3rem); letter-spacing: -.05em; }
+    .hero p { max-width: 60ch; margin-block: 1rem 1.5rem; color: #d5c8b9; font-size: 1.12rem; }
+    .primary { display: inline-block; padding: .55rem 1rem; border-radius: .4rem; background: #ffce73; color: #24190b; font-weight: 700; text-decoration: none; }
+    figure { margin: 2rem 0 0; }
+    img { display: block; width: 100%; height: auto; border: 1px solid #494037; border-radius: .65rem; }
+    .features { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(100%, 16rem), 1fr)); gap: 1rem; }
+    .features article, .requirements { padding: 1.25rem; border: 1px solid #494037; border-radius: .65rem; background: #211d19; }
+    .features h3, .requirements h2 { margin: 0; }
+    .features p, .requirements p { margin-block: .4rem 0; color: #d5c8b9; }
+    .requirements { margin-top: 2rem; }
+    footer { padding-block: 1.5rem; margin-top: 2rem; border-top: 1px solid #494037; }
+  </style>
+</head>
+<body>
+  <header>
+    <strong>Nook</strong>
+    <nav aria-label="Project links">
+      <a href="https://github.com/KEDARUMA/Nook">GitHub</a>
+      <a href="https://github.com/KEDARUMA/Nook/blob/main/README-ja.md" lang="ja">日本語</a>
+    </nav>
+  </header>
+  <main>
+    <section class="hero" aria-labelledby="title">
+      <h1 id="title">Organize photos, videos, and comics on your NAS</h1>
+      <p>Nook is a self-hosted file manager for large media collections. Browse thumbnails, find duplicates and similar files, and organize your library from a desktop or phone browser.</p>
+      <div class="actions">
+        <a class="primary" href="https://github.com/KEDARUMA/Nook#setup-and-startup">Setup guide</a>
+        <a href="https://github.com/KEDARUMA/Nook">View Nook on GitHub</a>
+      </div>
+      <figure>
+        <img src="images/nook-hero-en.png" width="1920" height="1080" alt="Nook's media library open on desktop and phone screens">
+      </figure>
+    </section>
+    <section aria-labelledby="features">
+      <h2 id="features">What you can do</h2>
+      <div class="features">
+        <article>
+          <h3>Preview your collection</h3>
+          <p>Scan representative video scenes and comic pages in 2×2 or 3×3 thumbnails. Open photos and videos in place and read comics one page or spread at a time.</p>
+        </article>
+        <article>
+          <h3>Find duplicates and similar files</h3>
+          <p>Review exact duplicates before removing them in bulk. Find and compare visually similar files using a reference image or video.</p>
+        </article>
+        <article>
+          <h3>Tag and organize</h3>
+          <p>Apply tags to multiple files at once, filter by several tags, and copy or move files from the list or preview.</p>
+        </article>
+      </div>
+    </section>
+    <section class="requirements" aria-labelledby="requirements">
+      <h2 id="requirements">System requirements</h2>
+      <p>The Nook host needs Windows, WSL 2, a CUDA-capable NVIDIA GPU, and access to an SMB share. Other devices on the same local network can use Nook in a browser.</p>
+    </section>
+  </main>
+  <footer><a href="https://github.com/KEDARUMA/Nook">Nook on GitHub</a></footer>
+</body>
+</html>
