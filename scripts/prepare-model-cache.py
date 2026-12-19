@@ -11,7 +11,7 @@ from pathlib import Path
 RAG_ROOT = Path(__file__).resolve().parents[1]
 MODEL_PINS_PATH = RAG_ROOT / "model-cache.json"
 # 定数: Hugging Faceのキャッシュを保存するWSL仮想ディスク内の場所。
-RUNTIME_ROOT = Path("/home/argonaut/runtime")
+RUNTIME_ROOT = Path("/home/nook/runtime")
 HF_HOME = RUNTIME_ROOT / "cache" / "huggingface"
 HUB_CACHE = HF_HOME / "hub"
 # 定数: 推論に必要な設定・tokenizer・モデル重みだけを取得する。

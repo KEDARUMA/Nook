@@ -20,7 +20,7 @@ DATA_ROOT = DATA_ROOTS[0] if DATA_ROOTS else None
 OUTPUT_ROOT = PROJECT_ROOT / "output"
 # 定数: Linux 側のランタイム保存先。WSL 仮想ディスク内に置く。
 # 定数: 保存場所を専用WSL仮想ディスク内に固定する。
-RUNTIME_ROOT = Path("/home/argonaut/runtime")
+RUNTIME_ROOT = Path("/home/nook/runtime")
 # 定数: 移行元として保持する旧Qdrant Localの保存先。
 LEGACY_QDRANT_PATH = RUNTIME_ROOT / "qdrant_data"
 # 定数: 専用WSL内のQdrant Serverと接続先。

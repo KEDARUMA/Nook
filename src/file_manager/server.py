@@ -57,7 +57,7 @@ from file_manager.content_search import state as rag_state  # noqa: E402
 # 定数: ルート直下に並べる共有フォルダーを書いた環境ごとの設定ファイル（Gitに含めない）。
 ROOTS_CONFIG_PATH = env_file.ENV_PATH
 # 定数: 一覧の取得元となるファイル台帳（scripts/update-ledger.pyが作るSQLite）。
-DEFAULT_LEDGER_PATH = Path("/home/argonaut/runtime/file_ledger.sqlite3")
+DEFAULT_LEDGER_PATH = Path("/home/nook/runtime/file_ledger.sqlite3")
 # 定数: 台帳でパスを持つテーブル（操作時に同じ変更を反映する）。
 LEDGER_TABLES = ("files", "videos", "scenes", "dirs")
 # 定数: 台帳のkind列を拡張子から決める対応表（file_manager.ledgerと同じ規則）。
@@ -3133,7 +3133,7 @@ def start_split_batch(
 
 
 # 定数: ★の保存先（RAG検索のui_server.pyと共有する）。
-DEFAULT_STARS_PATH = Path("/home/argonaut/runtime/ui_stars.json")
+DEFAULT_STARS_PATH = Path("/home/nook/runtime/ui_stars.json")
 # 定数: ★の記録に入れる種類（RAG検索の結果typeと同じ値）。
 STAR_TYPE_BY_SUFFIX = {
     **{suffix: "video" for suffix in (".mp4", ".mov", ".mkv", ".avi", ".webm")},

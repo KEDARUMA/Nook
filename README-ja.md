@@ -37,9 +37,9 @@ Nook（ヌック）は、NASにため込んだ画像・動画・コミックを�
 
 | 項目 | 要件 |
 | --- | --- |
-| サーバーPC | WindowsとWSL 2。専用のUbuntu 24.04.5ディストリビューション `Argonaut` を使います |
+| サーバーPC | WindowsとWSL 2。専用のUbuntu 24.04.5ディストリビューション `nook` を使います |
 | GPU | CUDA対応のNVIDIA製グラフィックボードと、CUDA 12.8に対応するWindows用NVIDIAドライバー。WSLではWindows側のドライバーを使います |
-| 保存先 | リポジトリは `D:\Workshop\Argonaut` のようなドライブ文字付きのローカルパスに置きます。WSL仮想ディスク、モデル、検索データを保存する空き容量が必要です |
+| 保存先 | リポジトリは `D:\Workshop\nook` のようなドライブ文字付きのローカルパスに置きます。WSL仮想ディスク、モデル、検索データを保存する空き容量が必要です |
 | NAS | WindowsからアクセスできるSMB共有。共有上で移動・コピー・削除するには、操作に応じた権限が必要です |
 | 初回セットアップ | Ubuntuイメージ、Pythonの依存関係、モデルを取得するためのインターネット接続が必要です |
 
@@ -81,7 +81,7 @@ Copy-Item .env.example .env
 & .\scripts\recreate.ps1 -RunSmokeTest
 ```
 
-専用の `Argonaut` ディストリビューションを `.wsl\Argonaut\` に登録し、Python環境、FFmpeg、モデル、Qdrantを準備します。NAS共有は `/etc/fstab` に登録され、起動時にマウントされます。`-RunSmokeTest` は同じ環境でTXT・画像・動画の登録と検索を確認します。既存の `Argonaut` を利用する場合は、スクリプトが登録先を照合します。
+専用の `nook` ディストリビューションを `.wsl\nook\` に登録し、Python環境、FFmpeg、モデル、Qdrantを準備します。NAS共有は `/etc/fstab` に登録され、起動時にマウントされます。`-RunSmokeTest` は同じ環境でTXT・画像・動画の登録と検索を確認します。既存の `nook` を利用する場合は、スクリプトが登録先を照合します。
 
 ### 4. ファイルマネージャーを開く
 
@@ -203,15 +203,15 @@ Eventトリマーは見本ファイル、対象フォルダー、検索しきい
 | 内容 | 保存先・構成 |
 | --- | --- |
 | メディア原本 | `.env` で指定したNAS共有 |
-| WSL環境 | `.wsl\Argonaut\ext4.vhdx` |
+| WSL環境 | `.wsl\nook\ext4.vhdx` |
 | Ubuntuイメージ | `.bootstrap\ubuntu-24.04.5-wsl-amd64.wsl`。専用WSLを新規登録するときに使用 |
-| ランタイムデータ | WSL内の `/home/argonaut/runtime/`。Python環境、モデル、キャッシュ、ログ、一時ファイル、各種状態を保存 |
-| ファイル台帳 | `/home/argonaut/runtime/file_ledger.sqlite3`。一覧・操作に使用。手動の台帳更新は `scripts/update-ledger.py` |
-| ファイルマネージャーの検索 | `/home/argonaut/runtime/explorer_rag.sqlite3` とQdrantの `explorer_multimodal` コレクション |
-| タグの定義と付与状態 | `/home/argonaut/runtime/ui_stars.json` |
-| 共有URLの検索結果と類似グループ | `/home/argonaut/runtime/search-result-shares/` と `/home/argonaut/runtime/similar-group-shares/` |
-| Eventトリマーの設定とアップロードした見本 | `/home/argonaut/runtime/event-trimmer.json` と `/home/argonaut/runtime/event-trimmer-references/` |
-| Qdrantのデータ | `/home/argonaut/runtime/qdrant-server/storage/` |
+| ランタイムデータ | WSL内の `/home/nook/runtime/`。Python環境、モデル、キャッシュ、ログ、一時ファイル、各種状態を保存 |
+| ファイル台帳 | `/home/nook/runtime/file_ledger.sqlite3`。一覧・操作に使用。手動の台帳更新は `scripts/update-ledger.py` |
+| ファイルマネージャーの検索 | `/home/nook/runtime/explorer_rag.sqlite3` とQdrantの `explorer_multimodal` コレクション |
+| タグの定義と付与状態 | `/home/nook/runtime/ui_stars.json` |
+| 共有URLの検索結果と類似グループ | `/home/nook/runtime/search-result-shares/` と `/home/nook/runtime/similar-group-shares/` |
+| Eventトリマーの設定とアップロードした見本 | `/home/nook/runtime/event-trimmer.json` と `/home/nook/runtime/event-trimmer-references/` |
+| Qdrantのデータ | `/home/nook/runtime/qdrant-server/storage/` |
 | 実装 | [ファイルマネージャー](src/file_manager/)、[プレビュー](src/viewer/)、[RAG・CLI](src/rag/)、[セットアップ・運用スクリプト](scripts/) |
 
 ファイル台帳に載るファイルが一覧の対象です。NAS側からファイルを追加・変更した場合は「同期」で反映します。ファイルマネージャー上の移動・削除などは共有上のファイルと台帳に反映します。
@@ -228,13 +228,13 @@ RAG登録は別プロセスで実行します。進捗はランタイムの `exp
 
 ```sh
 # 同梱のTXT・画像・動画を登録して、独立したRAG検索用のインデックスを作成
-/home/argonaut/runtime/.venv/bin/python src/rag/index.py data/rag-test-data
+/home/nook/runtime/.venv/bin/python src/rag/index.py data/rag-test-data
 
 # モデル・CUDA・Qdrantを使ったスモークテスト
-/home/argonaut/runtime/.venv/bin/python scripts/smoke-test.py
+/home/nook/runtime/.venv/bin/python scripts/smoke-test.py
 
 # リポジトリのテストを実行
-/home/argonaut/runtime/.venv/bin/python -B -m unittest discover -s tests -v
+/home/nook/runtime/.venv/bin/python -B -m unittest discover -s tests -v
 ```
 
 同梱データは各PCのWSLにある独立RAG用の `rag_multimodal` に差分登録されます。ファイルマネージャーの検索は `explorer_multimodal` を使います。

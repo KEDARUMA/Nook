@@ -2,7 +2,7 @@
 set -Eeuo pipefail
 
 # 定数: 専用WSLユーザーとVHDX内のランタイム配置。
-RAG_USER="argonaut"
+RAG_USER="nook"
 RUNTIME_ROOT="/home/${RAG_USER}/runtime"
 VENV_ROOT="${RUNTIME_ROOT}/.venv"
 

@@ -8,7 +8,7 @@ param(
 $ErrorActionPreference = 'Stop'
 
 # 定数: 専用WSLディストリビューションとプロジェクトの場所。
-$DistroName = 'Argonaut'
+$DistroName = 'nook'
 $ProjectRoot = (Resolve-Path (Join-Path $PSScriptRoot '..')).Path
 
 if (-not (Get-Command wsl.exe -ErrorAction SilentlyContinue)) {
@@ -23,8 +23,8 @@ $DriveLetter = $ProjectRoot.Substring(0, 1).ToLowerInvariant()
 $RelativePath = $ProjectRoot.Substring(3).Replace('\', '/')
 $WslProjectRoot = "/mnt/$DriveLetter/$RelativePath"
 
-& wsl.exe --distribution $DistroName --cd $WslProjectRoot --user argonaut --exec `
-    /home/argonaut/runtime/.venv/bin/python scripts/prepare-qdrant-server.py --start-only
+& wsl.exe --distribution $DistroName --cd $WslProjectRoot --user nook --exec `
+    /home/nook/runtime/.venv/bin/python scripts/prepare-qdrant-server.py --start-only
 if ($LASTEXITCODE -ne 0) {
     throw 'Qdrant Serverの起動に失敗しました。'
 }
@@ -32,8 +32,8 @@ if ($LASTEXITCODE -ne 0) {
 Write-Host "RAG検索サーバーを起動します: http://localhost:$Port/"
 Write-Host '停止するには Ctrl+C を押してください。'
 
-& wsl.exe --distribution $DistroName --cd $WslProjectRoot --user argonaut --exec `
-    /home/argonaut/runtime/.venv/bin/python src/rag/ui_server.py --host $ListenAddress --port $Port
+& wsl.exe --distribution $DistroName --cd $WslProjectRoot --user nook --exec `
+    /home/nook/runtime/.venv/bin/python src/rag/ui_server.py --host $ListenAddress --port $Port
 
 $WslExitCode = $LASTEXITCODE
 if ($WslExitCode -ne 0) {

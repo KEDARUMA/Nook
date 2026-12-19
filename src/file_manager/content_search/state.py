@@ -13,7 +13,7 @@ from pathlib import Path
 from typing import Iterable
 
 # 定数: 登録状態DBの既定の保存先（旧RAGのindex_state.sqlite3とは別）。
-DEFAULT_STATE_PATH = Path("/home/argonaut/runtime/explorer_rag.sqlite3")
+DEFAULT_STATE_PATH = Path("/home/nook/runtime/explorer_rag.sqlite3")
 # 定数: 区切り文字の次の文字（「key＋区切り」で始まるパスの範囲検索の上限）。
 _AFTER_SEP = chr(ord(os.sep) + 1)
 # 定数: 状態DBのテーブル定義。

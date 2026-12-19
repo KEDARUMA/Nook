@@ -26,9 +26,9 @@ Nook is a browser-based file manager for the photos, videos, and comics you've a
 
 | Item | Requirement |
 | --- | --- |
-| Server PC | Windows with WSL 2. Nook uses a dedicated Ubuntu 24.04.5 distribution named `Argonaut`. |
+| Server PC | Windows with WSL 2. Nook uses a dedicated Ubuntu 24.04.5 distribution named `nook`. |
 | GPU | A CUDA-capable NVIDIA graphics card and a Windows NVIDIA driver that supports CUDA 12.8. WSL uses the Windows driver. |
-| Storage | Put the repository on a local drive with a drive letter, such as `D:\Workshop\Argonaut`. Allow space for the WSL virtual disk, models, and search data. |
+| Storage | Put the repository on a local drive with a drive letter, such as `D:\Workshop\nook`. Allow space for the WSL virtual disk, models, and search data. |
 | NAS | An SMB share accessible from Windows. To move, copy, or delete files, the account used for the share needs the corresponding permissions. |
 | First-time setup | Internet access to download the Ubuntu image, Python dependencies, and models. |
 
@@ -70,7 +70,7 @@ Check WSL 2 and the GPU with `wsl.exe --version`, `wsl.exe --status`, and `nvidi
 & .\scripts\recreate.ps1 -RunSmokeTest
 ```
 
-The script registers the dedicated `Argonaut` distribution under `.wsl\Argonaut\` and sets up Python, FFmpeg, the models, and Qdrant. It adds the NAS shares to `/etc/fstab` so they mount at startup. `-RunSmokeTest` checks that the environment can index and search text, images, and videos. If `Argonaut` already exists, the script verifies its registered location before reusing it.
+The script registers the dedicated `nook` distribution under `.wsl\nook\` and sets up Python, FFmpeg, the models, and Qdrant. It adds the NAS shares to `/etc/fstab` so they mount at startup. `-RunSmokeTest` checks that the environment can index and search text, images, and videos. If `nook` already exists, the script verifies its registered location before reusing it.
 
 ### 4. Open the file manager
 
@@ -192,15 +192,15 @@ Run a search with no keywords or references to list every file under the target 
 | Item | Location |
 | --- | --- |
 | Original media | NAS shares configured in `.env` |
-| WSL environment | `.wsl\Argonaut\ext4.vhdx` |
+| WSL environment | `.wsl\nook\ext4.vhdx` |
 | Ubuntu image | `.bootstrap\ubuntu-24.04.5-wsl-amd64.wsl`, used when registering the dedicated WSL distribution |
-| Runtime data | `/home/argonaut/runtime/` in WSL contains the Python environment, models, caches, logs, temporary files, and application state |
-| File ledger | `/home/argonaut/runtime/file_ledger.sqlite3` backs the list and file operations. Update it manually with `scripts/update-ledger.py` |
-| File manager search | `/home/argonaut/runtime/explorer_rag.sqlite3` and the Qdrant `explorer_multimodal` collection |
-| Tag definitions and assignments | `/home/argonaut/runtime/ui_stars.json` |
-| Shared search results and similarity groups | `/home/argonaut/runtime/search-result-shares/` and `/home/argonaut/runtime/similar-group-shares/` |
-| Event trimmer settings and uploaded references | `/home/argonaut/runtime/event-trimmer.json` and `/home/argonaut/runtime/event-trimmer-references/` |
-| Qdrant data | `/home/argonaut/runtime/qdrant-server/storage/` |
+| Runtime data | `/home/nook/runtime/` in WSL contains the Python environment, models, caches, logs, temporary files, and application state |
+| File ledger | `/home/nook/runtime/file_ledger.sqlite3` backs the list and file operations. Update it manually with `scripts/update-ledger.py` |
+| File manager search | `/home/nook/runtime/explorer_rag.sqlite3` and the Qdrant `explorer_multimodal` collection |
+| Tag definitions and assignments | `/home/nook/runtime/ui_stars.json` |
+| Shared search results and similarity groups | `/home/nook/runtime/search-result-shares/` and `/home/nook/runtime/similar-group-shares/` |
+| Event trimmer settings and uploaded references | `/home/nook/runtime/event-trimmer.json` and `/home/nook/runtime/event-trimmer-references/` |
+| Qdrant data | `/home/nook/runtime/qdrant-server/storage/` |
 | Source code | [File manager](src/file_manager/), [preview](src/viewer/), [RAG and CLI](src/rag/), [setup and operations scripts](scripts/) |
 
 The file manager lists the files in its ledger. Use **Sync** to pick up changes made directly on the NAS. Moves, deletions, and other file manager actions update both the share and the ledger.
@@ -217,13 +217,13 @@ Run these commands from the repository root inside the dedicated WSL distributio
 
 ```sh
 # Index the bundled text, images, and videos for standalone RAG search
-/home/argonaut/runtime/.venv/bin/python src/rag/index.py data/rag-test-data
+/home/nook/runtime/.venv/bin/python src/rag/index.py data/rag-test-data
 
 # Smoke test the model, CUDA, and Qdrant
-/home/argonaut/runtime/.venv/bin/python scripts/smoke-test.py
+/home/nook/runtime/.venv/bin/python scripts/smoke-test.py
 
 # Run the repository tests
-/home/argonaut/runtime/.venv/bin/python -B -m unittest discover -s tests -v
+/home/nook/runtime/.venv/bin/python -B -m unittest discover -s tests -v
 ```
 
 The bundled data is indexed incrementally in the standalone `rag_multimodal` collection in each PC's WSL environment. The file manager uses `explorer_multimodal`.

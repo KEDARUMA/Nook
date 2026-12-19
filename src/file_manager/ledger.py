@@ -21,7 +21,7 @@ from stat import S_ISDIR
 from typing import Callable, Iterable, TypeVar
 
 # 定数: 台帳の既定の保存先（RAGのindex_state.sqlite3とは別）。
-DEFAULT_LEDGER_PATH = Path("/home/argonaut/runtime/file_ledger.sqlite3")
+DEFAULT_LEDGER_PATH = Path("/home/nook/runtime/file_ledger.sqlite3")
 # 定数: ファイルマネージャーが各フォルダーに作るサムネイル置き場（台帳へ入れない）。
 THUMB_DIR_NAME = ".thumb"
 # 定数: 直下を読めなかったフォルダーに記録する更新日時（次回必ず読み直させる）。

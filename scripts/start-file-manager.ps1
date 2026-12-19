@@ -8,7 +8,7 @@ param(
 $ErrorActionPreference = 'Stop'
 
 # 定数: 専用WSLディストリビューションとプロジェクトの場所。
-$DistroName = 'Argonaut'
+$DistroName = 'nook'
 $ProjectRoot = (Resolve-Path (Join-Path $PSScriptRoot '..')).Path
 
 if (-not (Get-Command wsl.exe -ErrorAction SilentlyContinue)) {
@@ -27,8 +27,8 @@ Write-Host "ファイルマネージャーを起動します: http://localhost:$
 Write-Host '停止するには Ctrl+C を押してください。'
 
 # 一覧・操作は標準ライブラリのみで動く。モデルとQdrantは内容検索・RAG登録を初めて使ったときに起動する。
-& wsl.exe --distribution $DistroName --cd $WslProjectRoot --user argonaut --exec `
-    /home/argonaut/runtime/.venv/bin/python src/file_manager/server.py --host $ListenAddress --port $Port
+& wsl.exe --distribution $DistroName --cd $WslProjectRoot --user nook --exec `
+    /home/nook/runtime/.venv/bin/python src/file_manager/server.py --host $ListenAddress --port $Port
 
 $WslExitCode = $LASTEXITCODE
 if ($WslExitCode -ne 0) {

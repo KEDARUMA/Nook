@@ -6,8 +6,8 @@ param(
 $ErrorActionPreference = 'Stop'
 $ProgressPreference = 'SilentlyContinue'
 
-# 定数: このPoCで固定したWSLディストリビューションとUbuntuイメージ。
-$DistroName = 'Argonaut'
+# 定数: Nook専用のWSLディストリビューションとUbuntuイメージ。
+$DistroName = 'nook'
 $UbuntuUrl = 'https://releases.ubuntu.com/noble/ubuntu-24.04.5-wsl-amd64.wsl'
 $UbuntuSha256 = 'bb415d824822c4b878125729af451a5d18fb13d1cf5cbed9a7393ad64ac6039e'
 
@@ -15,7 +15,7 @@ $ProjectRoot = (Resolve-Path (Join-Path $PSScriptRoot '..')).Path
 $BootstrapRoot = Join-Path $ProjectRoot '.bootstrap'
 $ArchivePath = Join-Path $BootstrapRoot 'ubuntu-24.04.5-wsl-amd64.wsl'
 $PartialArchivePath = Join-Path $BootstrapRoot "ubuntu-24.04.5-wsl-amd64.$([guid]::NewGuid().ToString('N')).download"
-$DistroBasePath = Join-Path $ProjectRoot '.wsl\Argonaut'
+$DistroBasePath = Join-Path $ProjectRoot ".wsl\$DistroName"
 $RegistryRoot = 'HKCU:\Software\Microsoft\Windows\CurrentVersion\Lxss'
 
 function Get-RegisteredDistro {
@@ -61,13 +61,13 @@ if ($RegisteredDistro) {
     $ActualBasePath = [System.Text.RegularExpressions.Regex]::Replace($ActualBasePath, '^\\\\\?\\', '')
     $ExpectedBasePath = [System.IO.Path]::GetFullPath($DistroBasePath).TrimEnd('\')
     if (-not [string]::Equals($ActualBasePath, $ExpectedBasePath, [System.StringComparison]::OrdinalIgnoreCase)) {
-        throw "Argonautの登録先が異なります。現在: $ActualBasePath / 必須: $ExpectedBasePath。自動移動・削除は行いません。"
+        throw "${DistroName}の登録先が異なります。現在: $ActualBasePath / 必須: $ExpectedBasePath。自動移動・削除は行いません。"
     }
     if ([int]$RegisteredDistro.Version -ne 2) {
         & wsl.exe --set-version $DistroName 2
         Assert-LastExitCode 'WSL 2への変換'
     }
-    Write-Host '既存のArgonautを再利用します。'
+    Write-Host "既存の ${DistroName} を再利用します。"
 } else {
     if (Test-Path -LiteralPath $ArchivePath) {
         $ActualSha256 = (Get-FileHash -LiteralPath $ArchivePath -Algorithm SHA256).Hash.ToLowerInvariant()
@@ -100,9 +100,9 @@ if ($RegisteredDistro) {
         New-Item -ItemType Directory -Path $DistroBasePath -Force | Out-Null
     }
 
-    Write-Host 'Argonautをプロジェクト内へ登録しています。'
+    Write-Host "${DistroName} をプロジェクト内へ登録しています。"
     & wsl.exe --install --from-file $ArchivePath --name $DistroName --location $DistroBasePath --no-launch --version 2
-    Assert-LastExitCode 'Argonautの登録'
+    Assert-LastExitCode "${DistroName} の登録"
 }
 
 $DriveLetter = $ProjectRoot.Substring(0, 1).ToLowerInvariant()
@@ -114,13 +114,13 @@ Write-Host 'WSL内のPython、FFmpeg、CUDA依存関係を整えています。'
 & wsl.exe --distribution $DistroName --user root --exec /bin/bash $WslSetupScript
 Assert-LastExitCode 'WSL内のRAG環境構築'
 
-& wsl.exe --manage $DistroName --set-default-user argonaut | Out-Null
+& wsl.exe --manage $DistroName --set-default-user nook | Out-Null
 Assert-LastExitCode '既定WSLユーザーの設定'
 
 if ($RunSmokeTest) {
     Write-Host '一時データでTXT・画像・動画の登録と検索を確認しています。'
-    & wsl.exe --distribution $DistroName --cd $WslProjectRoot --user argonaut --exec /home/argonaut/runtime/.venv/bin/python scripts/smoke-test.py
+    & wsl.exe --distribution $DistroName --cd $WslProjectRoot --user nook --exec /home/nook/runtime/.venv/bin/python scripts/smoke-test.py
     Assert-LastExitCode 'Phase 1の動作確認'
 }
 
-Write-Host 'Argonaut の WSL 環境を準備しました。'
+Write-Host "${DistroName} の WSL 環境を準備しました。"
