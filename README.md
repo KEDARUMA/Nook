@@ -1,8 +1,12 @@
 <p align="right"><strong>English</strong> / <a href="README-ja.md">日本語</a></p>
 
-![Nook helps you browse and organize NAS photos, videos, and comics on a PC or phone](docs/images/nook-hero-en.png)
+# <img src="src/file_manager/ui/nook-app-icon-512.png" width="40" height="40" alt=""> Nook
 
-# Nook
+[![License: MIT](https://img.shields.io/github/license/KEDARUMA/Nook)](LICENSE)
+[![Latest version tag](https://img.shields.io/github/v/tag/KEDARUMA/Nook?sort=semver)](https://github.com/KEDARUMA/Nook/tags)
+[![Windows / WSL 2](https://img.shields.io/badge/Windows-WSL%202-0078D4)](#system-requirements)
+
+![Nook helps you browse and organize NAS photos, videos, and comics on a PC or phone](docs/images/nook-hero-en.png)
 
 Nook is a browser-based file manager for the photos, videos, and comics you've accumulated on your NAS. Find exact duplicates, similar files, and things you want to revisit, even across tens of thousands of files.
 

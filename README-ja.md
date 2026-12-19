@@ -1,8 +1,12 @@
 <p align="right"><a href="README.md">English</a> / <strong>日本語</strong></p>
 
-![Nookの紹介。NASの写真・動画・コミックをPCとスマホで閲覧・整理できる](docs/images/nook-hero-ja.png)
+# <img src="src/file_manager/ui/nook-app-icon-512.png" width="40" height="40" alt=""> Nook
 
-# Nook
+[![ライセンス MIT](https://img.shields.io/github/license/KEDARUMA/Nook)](LICENSE)
+[![最新バージョンタグ](https://img.shields.io/github/v/tag/KEDARUMA/Nook?sort=semver)](https://github.com/KEDARUMA/Nook/tags)
+[![Windows / WSL 2](https://img.shields.io/badge/Windows-WSL%202-0078D4)](#動作環境)
+
+![Nookの紹介。NASの写真・動画・コミックをPCとスマホで閲覧・整理できる](docs/images/nook-hero-ja.png)
 
 Nook（ヌック）は、NASにため込んだ画像・動画・コミックをブラウザーで見ながら整理できるファイルマネージャーです。何万件もあるファイルから、同じもの、似ているもの、もう一度見たいものを探せます。
 
