@@ -17,10 +17,11 @@ from qdrant_client.models import (
 )
 
 from rag.config import QDRANT_URL, VECTOR_SIZE
+from rag.env_file import load_env
 from rag.qdrant_server import ensure_server
 
-# 定数: ファイルマネージャーRAGのコレクション名。
-COLLECTION_NAME = "explorer_multimodal"
+# 定数: 退避先の登録が既存のベクトルに影響しないよう、設定ごとに名前を指定できる。
+COLLECTION_NAME = load_env().get("EXPLORER_RAG_COLLECTION") or "explorer_multimodal"
 # 定数: 絞り込みに使うため索引を付けるペイロード項目。
 INDEXED_PAYLOAD_FIELDS = ("content_id",)
 # 定数: 一度に登録するポイント数。

@@ -2,13 +2,18 @@
 param(
     [string]$ListenAddress = '127.0.0.1',
     [ValidateRange(1, 65535)]
-    [int]$Port = 8766
+    [int]$Port = 8766,
+    [ValidateSet('Normal', 'Demo')]
+    [string]$Mode = 'Normal',
+    [switch]$Recovery
 )
 
 $ErrorActionPreference = 'Stop'
 
 # 定数: 専用WSLディストリビューションとプロジェクトの場所。
-$DistroName = 'nook'
+. (Join-Path $PSScriptRoot 'nook-mode.ps1')
+$ModeConfig = Get-NookMode $Mode
+$DistroName = $ModeConfig.Distro
 $ProjectRoot = (Resolve-Path (Join-Path $PSScriptRoot '..')).Path
 
 if (-not (Get-Command wsl.exe -ErrorAction SilentlyContinue)) {
@@ -22,13 +27,38 @@ if ($ProjectRoot -notmatch '^[A-Za-z]:\\') {
 $DriveLetter = $ProjectRoot.Substring(0, 1).ToLowerInvariant()
 $RelativePath = $ProjectRoot.Substring(3).Replace('\', '/')
 $WslProjectRoot = "/mnt/$DriveLetter/$RelativePath"
+Assert-NookPeerStopped $ModeConfig.Peer
+if (-not $PSBoundParameters.ContainsKey('Port')) { $Port = $ModeConfig.Port }
+
+$LinuxEnvironment = @()
+$ServerOptions = @()
+if ($Recovery -and $Mode -ne 'Demo') {
+    throw '復旧先はデモモードでのみ指定できます。'
+}
+if ($Mode -eq 'Demo') {
+    if ($ListenAddress -ne '127.0.0.1') {
+        throw 'デモ用は 127.0.0.1 のみで起動できます。'
+    }
+    $ConfigPath = $ModeConfig.Config
+    if ($Recovery) {
+        # 復旧先は空の台帳と登録状態を使い、既存デモのデータを維持する。
+        $ConfigPath = 'output/demo/.env.recovery'
+        $RecoveryRuntime = '/home/nook/runtime/demo-recovery'
+        $ServerOptions = @('--ledger', "$RecoveryRuntime/file_ledger.sqlite3", '--stars', "$RecoveryRuntime/ui_stars.json",
+            '--rag-state', "$RecoveryRuntime/explorer_rag.sqlite3", '--comic-cache', "$RecoveryRuntime/comics")
+    }
+    if (-not (Test-Path -LiteralPath (Join-Path $ProjectRoot $ConfigPath) -PathType Leaf)) {
+        throw "デモ用の設定がありません: $ConfigPath"
+    }
+    $LinuxEnvironment = @("NOOK_ENV_FILE=$WslProjectRoot/$ConfigPath", "NOOK_QDRANT_PORT=$($ModeConfig.QdrantPort)")
+}
 
 Write-Host "ファイルマネージャーを起動します: http://localhost:$Port/"
 Write-Host '停止するには Ctrl+C を押してください。'
 
 # 一覧・操作は標準ライブラリのみで動く。モデルとQdrantは内容検索・RAG登録を初めて使ったときに起動する。
 & wsl.exe --distribution $DistroName --cd $WslProjectRoot --user nook --exec `
-    /home/nook/runtime/.venv/bin/python src/file_manager/server.py --host $ListenAddress --port $Port
+    /usr/bin/env @LinuxEnvironment /home/nook/runtime/.venv/bin/python src/file_manager/server.py --host $ListenAddress --port $Port @ServerOptions
 
 $WslExitCode = $LASTEXITCODE
 if ($WslExitCode -ne 0) {

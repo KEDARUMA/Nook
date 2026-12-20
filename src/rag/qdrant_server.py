@@ -13,7 +13,7 @@ from pathlib import Path
 from typing import Iterator
 from urllib.request import urlopen
 
-from .config import QDRANT_SERVER_ROOT, QDRANT_URL, RUNTIME_ROOT, TEMP_ROOT
+from .config import QDRANT_PORT, QDRANT_SERVER_ROOT, QDRANT_URL, RUNTIME_ROOT, TEMP_ROOT
 
 # 定数: Qdrant Serverの公式配布物と固定チェックサム。
 SERVER_VERSION = "1.19.1"
@@ -110,8 +110,8 @@ def ensure_server() -> None:
         if not SERVER_BINARY.is_file():
             raise RuntimeError("Qdrant Serverが未配置です。scripts/prepare-qdrant-server.pyを実行してください。")
         with socket.socket() as probe:
-            if probe.connect_ex(("127.0.0.1", 6333)) == 0:
-                raise RuntimeError("ポート6333は専用Qdrant以外のプロセスが使用しています")
+            if probe.connect_ex(("127.0.0.1", QDRANT_PORT)) == 0:
+                raise RuntimeError(f"ポート{QDRANT_PORT}は専用Qdrant以外のプロセスが使用しています")
         # JSONはYAMLとしても読めるため、パスを安全にエスケープして出力する。
         config = {
             "storage": {
@@ -119,7 +119,7 @@ def ensure_server() -> None:
                 "snapshots_path": str(QDRANT_SERVER_ROOT / "snapshots"),
                 "temp_path": str(TEMP_ROOT / "qdrant"),
             },
-            "service": {"host": "127.0.0.1", "http_port": 6333, "grpc_port": None},
+            "service": {"host": "127.0.0.1", "http_port": QDRANT_PORT, "grpc_port": None},
             "telemetry_disabled": True,
         }
         SERVER_CONFIG.write_text(json.dumps(config, indent=2), encoding="utf-8")

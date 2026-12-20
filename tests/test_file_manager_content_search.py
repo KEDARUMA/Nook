@@ -416,13 +416,16 @@ class ExplorerRagTests(unittest.TestCase):
         self.assertNotIn(str(self.share_a / "empty.txt"), self.state_paths())
         self.assertEqual(self.index()["failed"], 1)
 
-    def test_sync_registers_only_changed_paths_and_hides_stale_results(self):
-        """同期は上書き・追加・削除だけを登録し、処理中も古い検索結果を出さない。"""
+    def test_sync_registers_changes_and_previously_unregistered_paths(self):
+        """同期で追加・変更・削除と台帳にある未登録ファイルを反映する。"""
         memo = self.share_a / "旅行" / "memo.txt"
         old_content_id = rag_indexer.content_id_of(memo)
         self.index()
         stale = rag_search.search_text("海", [str(memo)], self.state_path)
         self.assertTrue(stale)
+        missing = self.share_b / "unregistered.txt"
+        missing.write_text("以前から台帳にある文章", encoding="utf-8")
+        self.update_ledger()
         folder_stat = memo.parent.stat()
         memo.write_text("上書き後の文章です", encoding="utf-8")
         os.utime(memo.parent, ns=(folder_stat.st_atime_ns, folder_stat.st_mtime_ns))
@@ -431,26 +434,55 @@ class ExplorerRagTests(unittest.TestCase):
         removed = self.share_a / "other.txt"
         removed.unlink()
 
-        def start(roots, ledger_path, state_path, worker, *, pending_only):
-            """ワーカーを同じプロセスで実行し、本番と同じ差分登録を検証する。"""
-            self.assertTrue(pending_only)
+        def start(roots, ledger_path, state_path, worker, *, include_unregistered):
+            """ワーカーを同じプロセスで実行し、本番と同じ登録を検証する。"""
+            self.assertTrue(include_unregistered)
             self.assertEqual(explorer.content_entries(roots, self.connection, stale, {}), [])
-            return {"result": rag_indexer.run_index(roots, ledger_path, state_path, None, pending_only=pending_only)}
+            return {"result": rag_indexer.run_index(
+                roots, ledger_path, state_path, None, include_unregistered=include_unregistered,
+            )}
 
-        with (
-            patch.object(rag_job, "start", side_effect=start) as job_start,
-            patch.object(rag_indexer, "ledger_targets", side_effect=AssertionError("台帳全体を照合した")),
-        ):
+        with patch.object(rag_job, "start", side_effect=start) as job_start:
             explorer._run_sync(self.roots, self.ledger_path, self.state_path)
             summary = explorer.sync_state()["result"]
             self.assertEqual((summary["added"], summary["changed"], summary["removed"]), (1, 1, 1))
             result = summary["rag"]["result"]
-            self.assertEqual((result["targets"], result["indexed"], result["removed"], result["failed"]), (2, 2, 1, 0))
+            self.assertEqual((result["indexed"], result["removed"], result["failed"]), (3, 1, 0))
             self.assertIn(old_content_id, self.deleted)
             self.assertIn(str(new_file), self.state_paths())
+            self.assertIn(str(missing), self.state_paths())
             self.assertNotIn(str(removed), self.state_paths())
             explorer._run_sync(self.roots, self.ledger_path, self.state_path)
-            job_start.assert_called_once()
+            self.assertEqual(job_start.call_count, 2)
+            self.assertEqual(explorer.sync_state()["result"]["rag"]["result"]["indexed"], 0)
+
+    def test_sync_reports_every_failed_file(self):
+        """多数の失敗をすべて返し、以前から未登録のものも次回照合する。"""
+        self.index()
+        paths = [self.share_b / f"empty-{n}.txt" for n in range(21)]
+        for path in paths:
+            path.touch()
+        ledger.track_rag_changes(self.connection)
+        self.update_ledger()
+        result = rag_indexer.run_index(self.roots, self.ledger_path, self.state_path, None, include_unregistered=True)
+        self.assertEqual(result["failed"], len(paths))
+        self.assertEqual({entry["path"] for entry in result["errors"]}, {str(path) for path in paths})
+        self.assertTrue(all(entry["error"] for entry in result["errors"]))
+        self.assertTrue({str(path) for path in paths}.isdisjoint(self.state_paths()))
+
+    def test_sync_reports_files_blocked_by_registration_setup(self):
+        """RAGに接続できない場合も、未処理のファイルを報告して次回に回す。"""
+        self.index()
+        path = self.share_b / "pending.txt"
+        path.write_text("次回登録する文章", encoding="utf-8")
+        ledger.track_rag_changes(self.connection)
+        self.update_ledger()
+        store = sys.modules["file_manager.content_search.store"]
+        with patch.object(store, "open_client", side_effect=RuntimeError("接続に失敗しました")):
+            failed = rag_indexer.run_index(self.roots, self.ledger_path, self.state_path, None, include_unregistered=True)
+        self.assertEqual(failed["errors"], [{"path": str(path), "error": "接続に失敗しました"}])
+        self.assertEqual(self.connection.execute("SELECT path FROM rag_pending").fetchall(), [(str(path),)])
+        self.assertEqual(self.index()["indexed"], 1)
 
     def test_sync_registration_retries_failed_changes(self):
         """保存に失敗した差分は、新しい変更がない次の実行でも再試行する。"""
@@ -799,7 +831,14 @@ class ExplorerRagTests(unittest.TestCase):
     def test_content_search_groups_by_file_and_scope(self):
         """内容検索はファイル単位にまとめ、範囲外と台帳にないファイルを除く。"""
         self.index()
-        results = rag_search.search_text("海", [str(self.share_a / "旅行")], self.state_path)
+        progress = []
+        results = rag_search.search_text(
+            "海", [str(self.share_a / "旅行")], self.state_path, report_progress=lambda *event: progress.append(event),
+        )
+        self.assertEqual(progress, [
+            ("model", 0, 0), ("embedding", 0, 0), ("scope", 0, 0),
+            ("compare", 0, 1), ("compare", 1, 1), ("finish", 0, 0),
+        ])
         self.assertEqual([Path(item["path"]).name for item in results], ["memo.txt", "beach.jpg"])
         self.assertEqual(results[0]["hit"]["type"], "text")
         # 登録状態が古くても、台帳にないファイルは一覧に出さない。
@@ -811,9 +850,12 @@ class ExplorerRagTests(unittest.TestCase):
     def test_similar_search_excludes_itself(self):
         """類似検索は元のファイル（同じ内容）を結果から除く。"""
         self.index()
+        progress = []
         results = rag_search.search_similar(
-            self.share_a / "旅行" / "海" / "beach.jpg", [str(self.share_a)], self.state_path, lambda s, o: []
+            self.share_a / "旅行" / "海" / "beach.jpg", [str(self.share_a)], self.state_path, lambda s, o: [],
+            report_progress=lambda *event: progress.append(event),
         )
+        self.assertEqual(progress, [("vectors", 0, 0), ("scope", 0, 0), ("compare", 0, 1), ("compare", 1, 1), ("finish", 0, 0)])
         self.assertNotIn("beach.jpg", [Path(item["path"]).name for item in results])
 
 
@@ -828,6 +870,7 @@ FAKE_WORKER = textwrap.dedent(
     parser.add_argument("--state")
     parser.add_argument("--lock-fd", type=int)
     parser.add_argument("--pending-only", action="store_true")
+    parser.add_argument("--include-unregistered", action="store_true")
     arguments = parser.parse_args()
     base = Path(arguments.state).parent
     with (base / "starts.txt").open("a") as output:
@@ -837,6 +880,8 @@ FAKE_WORKER = textwrap.dedent(
     status = {"running": False, "progress": None, "result": {"roots": arguments.root}, "error": ""}
     if arguments.pending_only:
         status["result"]["pending_only"] = True
+    if arguments.include_unregistered:
+        status["result"]["include_unregistered"] = True
     (base / "explorer_rag_index.json").write_text(json.dumps(status))
     """
 )
@@ -890,17 +935,17 @@ class RagJobTest(unittest.TestCase):
         self.assertIn("途中で終了", status["error"])
 
     def test_sync_waits_for_existing_worker_and_returns_its_own_result(self):
-        """手動登録の後に差分登録を行い、差分登録自身の結果を返す。"""
+        """先に動いている登録を待ち、未登録分も照合した同期自身の結果を返す。"""
         args = ([Path("/share/a")], self.ledger_path, self.state_path, self.worker)
         rag_job.start(*args)
         self.wait_status(lambda status: (self.base / "starts.txt").exists())
         with ThreadPoolExecutor(max_workers=1) as pool:
-            queued = pool.submit(rag_job.start, *args, pending_only=True)
+            queued = pool.submit(rag_job.start, *args, include_unregistered=True)
             try:
                 self.assertFalse(queued.done())
             finally:
                 (self.base / "go").touch()
-            self.assertEqual(queued.result(timeout=10)["result"], {"roots": ["/share/a"], "pending_only": True})
+            self.assertEqual(queued.result(timeout=10)["result"], {"roots": ["/share/a"], "include_unregistered": True})
         self.assertEqual((self.base / "starts.txt").read_text().split(), ["True", "True"])
 
 

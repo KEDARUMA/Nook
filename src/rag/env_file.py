@@ -3,11 +3,13 @@
 .env はGitに含めない。書式は .env.example を参照（KEY=値、複数の値は | 区切り）。
 """
 
+import os
 from pathlib import Path
 
 # 定数: rag サブディレクトリと、環境ごとの設定ファイル。
 PROJECT_ROOT = Path(__file__).resolve().parents[2]
-ENV_PATH = PROJECT_ROOT / ".env"
+# 定数: 起動モードが指定した設定ファイル。通常はリポジトリ直下の .env。
+ENV_PATH = Path(os.environ.get("NOOK_ENV_FILE") or PROJECT_ROOT / ".env")
 # 定数: 複数の値の区切り文字（パスに空白を含められるよう | を使う）。
 LIST_SEPARATOR = "|"
 

@@ -50,8 +50,6 @@ TEXT_CHUNK_SIZE = 1000
 TEXT_CHUNK_OVERLAP = 100
 # 定数: TXTの抜粋としてペイロードに残す文字数（結果の補足表示用）。
 TEXT_EXCERPT = 200
-# 定数: 結果へ残す失敗の件数。
-MAX_REPORTED_ERRORS = 20
 # 定数: bsdtarで書庫内の名前を扱うための環境変数。
 BSDTAR_ENV = {**os.environ, "LC_ALL": "C.UTF-8", "LANG": "C.UTF-8"}
 
@@ -256,6 +254,7 @@ def run_index(
     progress: Callable[[dict], None] = lambda values: None,
     *,
     pending_only: bool = False,
+    include_unregistered: bool = False,
     only_paths: set[str] | None = None,
     report_stage: Callable[[str, str], None] | None = None,
 ) -> dict:
@@ -263,12 +262,14 @@ def run_index(
     from .embedder import get_embedder
     from . import store
 
-    mode = "rw" if pending_only else "ro"
+    track_pending = pending_only or include_unregistered
+    mode = "rw" if track_pending else "ro"
     ledger = sqlite3.connect(f"file:{ledger_path}?mode={mode}", uri=True, timeout=30)
     connection = rag_state.connect(state_path)
     try:
-        if pending_only:
+        if track_pending:
             targets, revisions, has_supported_paths = _pending_targets(ledger, roots, only_paths)
+        if pending_only:
             known = {}
             for path in revisions:
                 stat = connection.execute("SELECT size, mtime_ns FROM files WHERE path = ?", (path,)).fetchone()
@@ -284,36 +285,47 @@ def run_index(
         removed = [path for path in known if path not in targets]
         todo = sorted(path for path, stat in targets.items() if known.get(path) != stat)
         # 自動登録では、処理に失敗しても上書き前のベクトルが検索に出ないようにする。
-        invalidated = removed + (todo if pending_only else [])
+        invalidated = removed + (todo if track_pending else [])
         connection.executemany("DELETE FROM files WHERE path = ?", ((path,) for path in invalidated))
         connection.commit()
         result = {"targets": len(targets), "indexed": 0, "reused": 0, "failed": 0,
                   "removed": len(removed), "purged": 0, "errors": []}
         progress({"total": len(todo), "done": 0, "current": ""})
-        if not pending_only or has_supported_paths or removed:
-            client = store.open_client()
+        if not track_pending or has_supported_paths or todo or removed:
+            done = 0
             try:
-                embedder = get_embedder() if todo else None
-                for done, path in enumerate(todo):
-                    progress({"total": len(todo), "done": done, "current": path})
-                    saved = _index_one(
-                        Path(path), targets[path], connection, client, embedder, extract_pages, result,
-                        verify_stat=pending_only, report_stage=report_stage,
-                    )
-                    if pending_only and not saved:
-                        del revisions[path]
-                # どこからも参照されない内容のポイントを消す。
-                orphans = rag_state.orphan_contents(connection)
-                if orphans:
-                    if report_stage is not None:
-                        report_stage("indexing", "")
-                    store.delete_contents(client, orphans)
-                    connection.executemany("DELETE FROM contents WHERE content_id = ?", [(item,) for item in orphans])
-                    connection.commit()
-                result["purged"] = len(orphans)
-            finally:
-                client.close()
-        if pending_only:
+                client = store.open_client()
+                try:
+                    embedder = get_embedder() if todo else None
+                    for path in todo:
+                        progress({"total": len(todo), "done": done, "current": path})
+                        saved = _index_one(
+                            Path(path), targets[path], connection, client, embedder, extract_pages, result,
+                            verify_stat=track_pending, report_stage=report_stage,
+                        )
+                        if track_pending and not saved:
+                            revisions.pop(path, None)
+                        done += 1
+                    # どこからも参照されない内容のポイントを消す。
+                    orphans = rag_state.orphan_contents(connection)
+                    if orphans:
+                        if report_stage is not None:
+                            report_stage("indexing", "")
+                        store.delete_contents(client, orphans)
+                        connection.executemany("DELETE FROM contents WHERE content_id = ?", [(item,) for item in orphans])
+                        connection.commit()
+                    result["purged"] = len(orphans)
+                finally:
+                    client.close()
+            except Exception as error:  # noqa: BLE001  同期の結果に処理できなかったパスを残す
+                if not include_unregistered:
+                    raise
+                LOGGER.exception("同期中のRAG登録を継続できませんでした")
+                result["error"] = str(error)
+                for path in todo[done:]:
+                    _record_index_error(result, path, error)
+                return result
+        if track_pending:
             ledger.executemany("DELETE FROM rag_pending WHERE path = ? AND revision = ?", revisions.items())
             ledger.commit()
         progress({"total": len(todo), "done": len(todo), "current": ""})
@@ -328,6 +340,12 @@ def _verify_file_stat(path: Path, stat: tuple[int, int]) -> None:
     current = path.lstat()
     if (current.st_size, current.st_mtime_ns) != stat:
         raise ValueError("同期後にファイルが変更されました")
+
+
+def _record_index_error(result: dict, path: str, error: Exception) -> None:
+    """失敗件数とパスごとの理由を登録結果へ追加する。"""
+    result["failed"] += 1
+    result["errors"].append({"path": path, "error": str(error) or type(error).__name__})
 
 
 def _index_one(
@@ -358,23 +376,20 @@ def _index_one(
                 (content_id, file_kind(path.name), len(points),
                  datetime.now(timezone.utc).isoformat(timespec="seconds")),
             )
-            result["indexed"] += 1
         else:
             if report_stage is not None:
                 report_stage("indexing", key)
-            result["reused"] += 1
         connection.execute(
             "INSERT OR REPLACE INTO files (path, content_id, size, mtime_ns) VALUES (?, ?, ?, ?)",
             (key, content_id, *stat),
         )
         connection.commit()
+        result["indexed" if row is None else "reused"] += 1
         return True
     except Exception as error:  # noqa: BLE001  1件の失敗で登録全体を止めない
         connection.rollback()
         LOGGER.warning("登録できませんでした: %s: %s", key, error)
         connection.execute("DELETE FROM files WHERE path = ?", (key,))
         connection.commit()
-        result["failed"] += 1
-        if len(result["errors"]) < MAX_REPORTED_ERRORS:
-            result["errors"].append({"path": key, "error": str(error)})
+        _record_index_error(result, key, error)
         return False

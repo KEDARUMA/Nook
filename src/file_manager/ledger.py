@@ -165,12 +165,14 @@ def probe_video(path: Path) -> dict:
     }
 
 
-def _stat(path: Path) -> tuple[Path, os.stat_result | None]:
-    """ファイルのサイズと更新日時を取る。消えていればNoneを返す。"""
+def _stat(path: Path) -> tuple[Path, os.stat_result | OSError | None]:
+    """ファイル情報を取る。消失はNone、その他の読み取り失敗は理由を返す。"""
     try:
         return path, os.lstat(path)
-    except OSError:
+    except (FileNotFoundError, NotADirectoryError):
         return path, None
+    except OSError as error:
+        return path, error
 
 
 def _list_dir(path: Path) -> tuple[int, list[str], list[str]]:
@@ -214,7 +216,7 @@ def _dir_mtime(path: str) -> int | None | OSError:
     return stat.st_mtime_ns if S_ISDIR(stat.st_mode) else None
 
 
-def _walk(folder: Path, failed_dirs: list[str], dir_times: dict[str, int]) -> list[Path]:
+def _walk(folder: Path, failed_dirs: list[str], dir_times: dict[str, int], summary: dict) -> list[Path]:
     """フォルダー以下をたどってファイルのパスを返し、各フォルダーの更新日時をdir_timesへ記録する。"""
     paths: list[Path] = []
     pending = [folder]
@@ -222,14 +224,20 @@ def _walk(folder: Path, failed_dirs: list[str], dir_times: dict[str, int]) -> li
         current = pending.pop()
         try:
             mtime_ns, directories, files = _list_dir(current)
-        except OSError:
+        except OSError as error:
             failed_dirs.append(_prefix(current))
+            _record_sync_error(summary, current, error)
             dir_times[str(current)] = FAILED_MTIME_NS
             continue
         dir_times[str(current)] = mtime_ns
         pending.extend(current / name for name in reversed(directories))
         paths.extend(current / name for name in files)
     return paths
+
+
+def _record_sync_error(summary: dict, path: str | Path, error: str | OSError) -> None:
+    """同期結果に失敗したパスと理由を残す。"""
+    summary["errors"].append({"path": str(path), "error": str(error)})
 
 
 def _child_rows(connection: sqlite3.Connection, table: str, directory: str) -> set[str]:
@@ -322,7 +330,7 @@ def _full_update(
     failed_dirs: list[str] = []
     dir_times: dict[str, int] = {}
     report("scan", 0, None)
-    paths = _walk(folder, failed_dirs, dir_times)
+    paths = _walk(folder, failed_dirs, dir_times, summary)
     progress(f"台帳: {folder} のファイル {len(paths)}件を確認しています…")
     summary["walk_errors"] += len(failed_dirs)
     summary["scanned_dirs"] += len(dir_times)
@@ -340,6 +348,7 @@ def _full_update(
         )
     }
     seen: set[str] = set()
+    unreadable: set[str] = set()
     to_probe: list[tuple[Path, int, int]] = []
     with ThreadPoolExecutor(STAT_WORKERS) as pool:
         checks = _track_sync(pool.map(_stat, paths), len(paths), "files", report)
@@ -349,6 +358,11 @@ def _full_update(
             if stat is None:
                 continue
             key = str(path)
+            if isinstance(stat, OSError):
+                _record_sync_error(summary, path, stat)
+                unreadable.add(key)
+                dir_times[str(path.parent)] = FAILED_MTIME_NS
+                continue
             seen.add(key)
             values = (stat.st_size, stat.st_mtime_ns)
             kind = file_kind(path)
@@ -365,7 +379,7 @@ def _full_update(
 
     # 消えたファイルを台帳から消す（読めなかったフォルダー以下は残す）。
     report("ledger", 0, None)
-    for key in set(known) - seen:
+    for key in set(known) - seen - unreadable:
         if any(key.startswith(failed) for failed in failed_dirs):
             continue
         _forget_file(connection, key)
@@ -398,6 +412,9 @@ def _refresh_file_stats(
         progress(f"台帳: {folder} の登録対象ファイル {len(known)}件の更新を確認しています…")
     with ThreadPoolExecutor(STAT_WORKERS) as pool:
         for path, stat in _track_sync(pool.map(_stat, map(Path, known)), len(known), "files", report):
+            if isinstance(stat, OSError):
+                _record_sync_error(summary, path, stat)
+                continue
             if stat is None or S_ISDIR(stat.st_mode):
                 continue
             key = str(path)
@@ -431,6 +448,7 @@ def _dir_update(
         for key, current in _track_sync(checks, len(known_dirs), "folders", report):
             if isinstance(current, OSError):
                 summary["walk_errors"] += 1
+                _record_sync_error(summary, key, current)
             elif current is None:
                 summary["removed"] += _forget_dir(connection, key)
                 committer.tick()
@@ -445,11 +463,12 @@ def _dir_update(
             next_pending: list[Path] = []
             new_paths: list[Path] = []
             # 読み終えたフォルダーの更新日時（ファイルを反映してから記録する）。
-            dir_times: list[tuple[str, int]] = []
+            dir_times: dict[str, int] = {}
             for directory, listing in zip(pending, listings):
                 key = str(directory)
                 if isinstance(listing, OSError):
                     summary["walk_errors"] += 1
+                    _record_sync_error(summary, directory, listing)
                     # 新しいフォルダーは記録だけ作って次回読み直す（既存フォルダーの記録は変えない）。
                     connection.execute(
                         "INSERT OR IGNORE INTO dirs (path, mtime_ns) VALUES (?, ?)", (key, FAILED_MTIME_NS)
@@ -469,10 +488,14 @@ def _dir_update(
                     summary["removed"] += _forget_dir(connection, gone)
                     committer.tick()
                 next_pending.extend(Path(path) for path in sorted(current_dirs - recorded_dirs))
-                dir_times.append((key, mtime_ns))
+                dir_times[key] = mtime_ns
             checks = pool.map(_stat, new_paths)
             for path, stat in _track_sync(checks, len(new_paths), "new-files", report):
                 if stat is None:
+                    continue
+                if isinstance(stat, OSError):
+                    _record_sync_error(summary, path, stat)
+                    dir_times[str(path.parent)] = FAILED_MTIME_NS
                     continue
                 connection.execute(
                     "INSERT OR REPLACE INTO files (path, size, mtime_ns, kind, scanned_at) VALUES (?, ?, ?, ?, ?)",
@@ -481,7 +504,7 @@ def _dir_update(
                 summary["added"] += 1
                 committer.tick()
             report("ledger", 0, None)
-            connection.executemany("INSERT OR REPLACE INTO dirs (path, mtime_ns) VALUES (?, ?)", dir_times)
+            connection.executemany("INSERT OR REPLACE INTO dirs (path, mtime_ns) VALUES (?, ?)", dir_times.items())
             committer.commit()
             pending = next_pending
 
@@ -523,7 +546,7 @@ def update_ledger(
     probe = probe or probe_video
     summary = {
         "files": 0, "added": 0, "changed": 0, "removed": 0, "probed": 0, "probe_errors": 0, "walk_errors": 0,
-        "scanned_dirs": 0, "full_scans": 0,
+        "scanned_dirs": 0, "full_scans": 0, "errors": [],
     }
     now = datetime.now(timezone.utc).isoformat(timespec="seconds")
     committer = _Committer(connection, pause)
@@ -555,7 +578,9 @@ def update_ledger(
                      info.get("height"), info.get("codec"), info.get("error")),
                 )
                 summary["probed"] += 1
-                summary["probe_errors"] += 1 if info.get("error") else 0
+                if info.get("error"):
+                    summary["probe_errors"] += 1
+                    _record_sync_error(summary, path, info["error"])
                 committer.tick()
                 if count % 100 == 0:
                     progress(f"台帳: 動画の情報 {count}/{len(to_probe)}本")

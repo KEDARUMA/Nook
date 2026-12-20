@@ -1,13 +1,17 @@
 [CmdletBinding()]
 param(
-    [switch]$RunSmokeTest
+    [switch]$RunSmokeTest,
+    [ValidateSet('Normal', 'Demo')]
+    [string]$Mode = 'Normal'
 )
 
 $ErrorActionPreference = 'Stop'
 $ProgressPreference = 'SilentlyContinue'
 
 # 定数: Nook専用のWSLディストリビューションとUbuntuイメージ。
-$DistroName = 'nook'
+. (Join-Path $PSScriptRoot 'nook-mode.ps1')
+$ModeConfig = Get-NookMode $Mode
+$DistroName = $ModeConfig.Distro
 $UbuntuUrl = 'https://releases.ubuntu.com/noble/ubuntu-24.04.5-wsl-amd64.wsl'
 $UbuntuSha256 = 'bb415d824822c4b878125729af451a5d18fb13d1cf5cbed9a7393ad64ac6039e'
 
@@ -16,22 +20,6 @@ $BootstrapRoot = Join-Path $ProjectRoot '.bootstrap'
 $ArchivePath = Join-Path $BootstrapRoot 'ubuntu-24.04.5-wsl-amd64.wsl'
 $PartialArchivePath = Join-Path $BootstrapRoot "ubuntu-24.04.5-wsl-amd64.$([guid]::NewGuid().ToString('N')).download"
 $DistroBasePath = Join-Path $ProjectRoot ".wsl\$DistroName"
-$RegistryRoot = 'HKCU:\Software\Microsoft\Windows\CurrentVersion\Lxss'
-
-function Get-RegisteredDistro {
-    <# 指定名のWSL登録情報を返す。 #>
-    param([Parameter(Mandatory)][string]$Name)
-
-    if (-not (Test-Path -LiteralPath $RegistryRoot)) {
-        return $null
-    }
-
-    $Registered = Get-ChildItem -LiteralPath $RegistryRoot |
-        ForEach-Object { Get-ItemProperty -LiteralPath $_.PSPath } |
-        Where-Object { $_.DistributionName -eq $Name } |
-        Select-Object -First 1
-    return $Registered
-}
 
 function Assert-LastExitCode {
     <# 外部コマンドの失敗をその場で停止する。 #>
@@ -52,6 +40,10 @@ if ($ProjectRoot -notmatch '^[A-Za-z]:\\') {
 
 & wsl.exe --version | Out-Null
 Assert-LastExitCode 'WSLの利用確認'
+Assert-NookPeerStopped $ModeConfig.Peer
+if ($Mode -eq 'Demo' -and -not (Test-Path -LiteralPath (Join-Path $ProjectRoot $ModeConfig.Config) -PathType Leaf)) {
+    throw "デモ用の設定がありません: $($ModeConfig.Config)"
+}
 
 New-Item -ItemType Directory -Path $BootstrapRoot -Force | Out-Null
 $RegisteredDistro = Get-RegisteredDistro -Name $DistroName
@@ -109,9 +101,13 @@ $DriveLetter = $ProjectRoot.Substring(0, 1).ToLowerInvariant()
 $RelativePath = $ProjectRoot.Substring(3).Replace('\', '/')
 $WslProjectRoot = "/mnt/$DriveLetter/$RelativePath"
 $WslSetupScript = "$WslProjectRoot/scripts/setup-wsl.sh"
+$LinuxEnvironment = @()
+if ($Mode -eq 'Demo') {
+    $LinuxEnvironment = @("NOOK_ENV_FILE=$WslProjectRoot/$($ModeConfig.Config)", "NOOK_QDRANT_PORT=$($ModeConfig.QdrantPort)")
+}
 
 Write-Host 'WSL内のPython、FFmpeg、CUDA依存関係を整えています。'
-& wsl.exe --distribution $DistroName --user root --exec /bin/bash $WslSetupScript
+& wsl.exe --distribution $DistroName --user root --exec /usr/bin/env @LinuxEnvironment /bin/bash $WslSetupScript
 Assert-LastExitCode 'WSL内のRAG環境構築'
 
 & wsl.exe --manage $DistroName --set-default-user nook | Out-Null
@@ -119,7 +115,8 @@ Assert-LastExitCode '既定WSLユーザーの設定'
 
 if ($RunSmokeTest) {
     Write-Host '一時データでTXT・画像・動画の登録と検索を確認しています。'
-    & wsl.exe --distribution $DistroName --cd $WslProjectRoot --user nook --exec /home/nook/runtime/.venv/bin/python scripts/smoke-test.py
+    & wsl.exe --distribution $DistroName --cd $WslProjectRoot --user nook --exec `
+        /usr/bin/env @LinuxEnvironment /home/nook/runtime/.venv/bin/python scripts/smoke-test.py
     Assert-LastExitCode 'Phase 1の動作確認'
 }
 

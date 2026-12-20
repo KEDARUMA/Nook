@@ -25,7 +25,8 @@ RUNTIME_ROOT = Path("/home/nook/runtime")
 LEGACY_QDRANT_PATH = RUNTIME_ROOT / "qdrant_data"
 # 定数: 専用WSL内のQdrant Serverと接続先。
 QDRANT_SERVER_ROOT = RUNTIME_ROOT / "qdrant-server"
-QDRANT_URL = "http://127.0.0.1:6333"
+QDRANT_PORT = int(os.environ.get("NOOK_QDRANT_PORT", "6333"))
+QDRANT_URL = f"http://127.0.0.1:{QDRANT_PORT}"
 # 定数: 更新判定用 SQLite ファイル。
 INDEX_STATE_PATH = RUNTIME_ROOT / "index_state.sqlite3"
 # 定数: 動画フレームなどの一時ファイル保存先。

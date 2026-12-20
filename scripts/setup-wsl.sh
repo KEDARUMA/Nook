@@ -15,7 +15,7 @@ SCRIPT_DIR="$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd -P)"
 PROJECT_ROOT="$(cd -- "${SCRIPT_DIR}/.." && pwd -P)"
 LOCK_FILE="${PROJECT_ROOT}/requirements.lock"
 # 定数: 共有のマウントと対象フォルダーを書いた環境ごとの設定（Gitに含めない。例は .env.example）。
-ENV_FILE="${PROJECT_ROOT}/.env"
+ENV_FILE="${NOOK_ENV_FILE:-${PROJECT_ROOT}/.env}"
 
 if [[ ! -f "${ENV_FILE}" ]]; then
     echo "環境ごとの設定がありません: ${ENV_FILE}（.env.example をコピーして書き換えてください）" >&2

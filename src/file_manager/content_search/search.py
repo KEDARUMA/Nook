@@ -23,6 +23,10 @@ MAX_STORED_VECTORS = 2000
 HIT_FIELDS = ("type", "time", "scene_start", "scene_end", "page", "page_count", "member", "chunk_index", "text")
 
 
+def _ignore_progress(stage: str, done: int, total: int) -> None:
+    """進捗を表示しない呼び出しでは通知を受け流す。"""
+
+
 def _spread(items: list, count: int) -> list:
     """先頭を含めて等間隔にcount件選ぶ。"""
     if len(items) <= count:
@@ -34,8 +38,10 @@ def _spread(items: list, count: int) -> list:
 def _search_vectors(
     vectors: list, scope_keys: list[str], state_path: Path, exclude: str | None = None,
     *, threshold: float | None = None, allow_path: Callable[[str], bool] | None = None,
+    report_progress: Callable[[str, int, int], None] = _ignore_progress,
 ) -> list[dict]:
     """ベクトル群で検索し、範囲内のファイルごとに最高スコアのヒットを返す（スコア順）。"""
+    report_progress("scope", 0, 0)
     from . import store
 
     connection = rag_state.connect(state_path)
@@ -67,6 +73,9 @@ def _search_vectors(
         best: dict[str, tuple[float, dict]] = {}
         client = store.open_client()
         try:
+            done = 0
+            total = len(vectors) * len(filters)
+            report_progress("compare", done, total)
             for vector in vectors:
                 values = vector.tolist() if hasattr(vector, "tolist") else list(vector)
                 for query_filter in filters:
@@ -82,8 +91,11 @@ def _search_vectors(
                         current = best.get(content_id)
                         if current is None or point.score > current[0]:
                             best[content_id] = (point.score, payload)
+                    done += 1
+                    report_progress("compare", done, total)
         finally:
             client.close()
+        report_progress("finish", 0, 0)
         ranked = sorted(best.items(), key=lambda item: item[1][0], reverse=True)
         paths = ({content_id: allowed[content_id].values() for content_id, _ in ranked} if allowed is not None else
                  rag_state.paths_for_contents(connection, [content_id for content_id, _ in ranked], scope_keys))
@@ -101,43 +113,62 @@ def _search_vectors(
     return results
 
 
-def search_text(query: str, scope_keys: list[str], state_path: Path) -> list[dict]:
+def search_text(
+    query: str, scope_keys: list[str], state_path: Path,
+    *, report_progress: Callable[[str, int, int], None] = _ignore_progress,
+) -> list[dict]:
     """文章で内容を検索する。"""
+    report_progress("model", 0, 0)
     from .embedder import get_embedder
 
-    vectors = list(get_embedder().embed_texts([query]))
-    return _search_vectors(vectors, scope_keys, state_path)
+    embedder = get_embedder()
+    report_progress("embedding", 0, 0)
+    vectors = list(embedder.embed_texts([query]))
+    return _search_vectors(vectors, scope_keys, state_path, report_progress=report_progress)
 
 
 def search_similar(
-    real_path: Path, scope_keys: list[str], state_path: Path, extract_pages: ExtractPages
+    real_path: Path, scope_keys: list[str], state_path: Path, extract_pages: ExtractPages,
+    *, report_progress: Callable[[str, int, int], None] = _ignore_progress,
 ) -> list[dict]:
     """ファイルに似た内容を検索する。登録済みなら登録済みのベクトル、未登録ならその場で計算したベクトルを使う。"""
+    report_progress("vectors", 0, 0)
     from . import store
 
     if file_kind(real_path.name) is None:
         raise ValueError("類似検索できない種類のファイルです")
     content_id = content_id_of(real_path)
     with closing(store.open_client()) as client:
-        vectors = _reference_vectors(client, real_path, content_id, extract_pages)
-    return _search_vectors(vectors, scope_keys, state_path, exclude=content_id)
+        vectors = _reference_vectors(client, real_path, content_id, extract_pages, report_progress=report_progress)
+    return _search_vectors(vectors, scope_keys, state_path, exclude=content_id, report_progress=report_progress)
 
 
-def _reference_vectors(client, path: Path, content_id: str, extract_pages: ExtractPages) -> list:
+def _reference_vectors(
+    client, path: Path, content_id: str, extract_pages: ExtractPages,
+    *, report_progress: Callable[[str, int, int], None] = _ignore_progress,
+) -> list:
     """見本の登録済みベクトルを優先し、なければ一時的に計算する。"""
     if file_kind(path.name) is None:
         raise ValueError("類似検索できない種類のファイルです")
-    return registered_reference_vectors(client, content_id) or build_reference_vectors(path, content_id, extract_pages)
+    return registered_reference_vectors(client, content_id) or build_reference_vectors(
+        path, content_id, extract_pages, report_progress=report_progress,
+    )
 
 
-def build_reference_vectors(path: Path, content_id: str, extract_pages: ExtractPages) -> list:
+def build_reference_vectors(
+    path: Path, content_id: str, extract_pages: ExtractPages,
+    *, report_progress: Callable[[str, int, int], None] = _ignore_progress,
+) -> list:
     """見本から検索に使うベクトルを作成する。"""
+    report_progress("model", 0, 0)
     from .embedder import get_embedder
 
     kind = file_kind(path.name)
     if kind is None:
         raise ValueError("類似検索できない種類のファイルです")
-    built = build_points(path, kind, content_id, get_embedder(), extract_pages)
+    embedder = get_embedder()
+    report_progress("embedding", 0, 0)
+    built = build_points(path, kind, content_id, embedder, extract_pages)
     return [point.vector for point in _spread(built, MAX_QUERY_VECTORS)]
 
 

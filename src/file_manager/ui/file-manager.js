@@ -34,6 +34,7 @@ const elements = {
   status: document.getElementById("status"),
   syncToast: document.getElementById("sync-toast"),
   syncToastMessage: document.getElementById("sync-toast-message"),
+  syncToastErrors: document.getElementById("sync-toast-errors"),
   syncToastClose: document.getElementById("sync-toast-close"),
   errorToast: document.getElementById("error-toast"),
   errorToastMessage: document.getElementById("error-toast-message"),
@@ -70,7 +71,9 @@ const elements = {
   searchProgress: document.getElementById("search-progress"),
   folderPickerRoot: document.getElementById("folder-picker-root"),
   searchTabs: document.getElementById("search-tabs"),
-  ragIndexButton: document.getElementById("rag-index-button"),
+  searchResultStatus: document.getElementById("search-result-status"),
+  searchResultSpinner: document.getElementById("search-result-spinner"),
+  searchResultMessage: document.getElementById("search-result-message"),
   repairBatchButton: document.getElementById("repair-batch-button"),
   splitBatchButton: document.getElementById("split-batch-button"),
   duplicatesButton: document.getElementById("duplicates-button"),
@@ -98,6 +101,8 @@ const SEARCH_TABS = ["all", "name", "content"];
 const SEARCH_SORT_KEYS = ["starred", "name", "mtime", "kind", "size"];
 // 状態: 一覧の読込順と、共有前に完了を待つ内容検索。
 let viewLoadVersion = 0;
+// 状態: 表示中の内容検索。表示が変わったら問い合わせを止める。
+let contentSearchRequest = null;
 let pendingContentResults = null;
 
 // 関数: 検索・類似検索の表示か。
@@ -182,6 +187,8 @@ const state = {
   nameEntries: [],
   contentEntries: [],
   contentStatus: "done",
+  contentProgress: null,
+  nameSearchFailed: false,
   nameTruncated: false,
   // 検索結果で列見出しの並べ替えを使ったか（使うまでは内容をスコア順に並べる）。
   searchSorted: false,
@@ -204,11 +211,18 @@ let spinnerTimer = null;
 const spinner = document.getElementById("spinner");
 const spinnerTrigger = document.getElementById("spinner-trigger");
 const spinnerStatus = document.getElementById("spinner-status");
+// 定数: 中央スピナーの処理名と、ホバーまたはタップで出す件数。
+const spinnerLabel = document.getElementById("spinner-label");
+const spinnerCount = document.getElementById("spinner-count");
 const cancelComparisonButton = document.getElementById("cancel-comparison");
 // 状態: 現在のタブから実行中の検索または同一ファイルの削除。
 let activeComparison = null;
 // 定数: 中止ボタンの進捗を問い合わせる間隔。
 const COMPARISON_PROGRESS_INTERVAL = 500;
+// 定数: ファイル操作や内容検索の進捗を問い合わせる間隔。
+const REQUEST_PROGRESS_INTERVAL = 500;
+// 定数: 操作ごとの対象パス配列のキー。
+const FILE_OPERATION_PATH_KEYS = new Map([["/api/delete", "paths"], ["/api/paste", "sources"], ["/api/move", "sources"]]);
 
 // 定数: 件数を取得できないAPI通信でも、中央に何を処理しているかを出す。
 const API_PROGRESS_LABELS = {
@@ -234,16 +248,27 @@ function progressLabel(label, progress, unit = "") {
 
 // 関数: 中央のスピナーに表示する読み上げ用テキストとヒントを揃える。
 function renderBusyProgress() {
-  const labels = [...new Set(busyRequests.values())];
+  const requests = [...busyRequests.values()];
+  const labels = [...new Set(requests.map(({ label }) => label))];
   const status = activeComparison ? comparisonProgressLabel(activeComparison) : labels.join("・");
   const message = status || nookText("読み込み中");
-  setSpinnerLabel(spinnerTrigger, message);
+  const counts = activeComparison ? [] : requests.flatMap(({ label, progress }) => {
+    if (!progress) return [];
+    const { done, total } = progress;
+    const count = `${done}/${total}(${Math.floor(done * 100 / total)}%)`;
+    return [requests.length > 1 ? `${label} ${count}` : count];
+  });
+  const detail = counts.join("・");
+  if (spinnerLabel.textContent !== message) spinnerLabel.textContent = message;
+  if (spinnerCount.textContent !== detail) spinnerCount.textContent = detail;
+  spinnerCount.hidden = !detail;
+  spinnerTrigger.setAttribute("aria-label", detail ? `${message} ${detail}` : message);
 }
 
 // 関数: 0.3秒を超えた通信だけをモーダル表示し、最後の通信が完了したら閉じる。
-function beginBusy(label) {
+function beginBusy(busy) {
   const request = Symbol();
-  busyRequests.set(request, label);
+  busyRequests.set(request, busy);
   renderBusyProgress();
   if (!spinnerTimer && !spinner.open) {
     spinnerTimer = setTimeout(() => {
@@ -413,15 +438,53 @@ function parseHash() {
   }
 }
 
+// 関数: 実行中の処理が終わるまで、サーバーの最新の進捗を取得する。
+function watchProgress(url, update) {
+  const controller = new AbortController();
+  let timer = setTimeout(poll, REQUEST_PROGRESS_INTERVAL);
+
+  // 関数: 前回の取得を終えてから次の取得を予約する。
+  async function poll() {
+    try {
+      const response = await fetch(url, { signal: controller.signal });
+      if (response.ok) {
+        const { progress } = await response.json();
+        if (!controller.signal.aborted && progress) {
+          update(progress);
+        }
+      }
+    } catch {
+      // 進捗の取得に失敗しても処理自体は続く。
+    }
+    if (!controller.signal.aborted) timer = setTimeout(poll, REQUEST_PROGRESS_INTERVAL);
+  }
+
+  return () => {
+    clearTimeout(timer);
+    controller.abort();
+  };
+}
+
 // 関数: API呼び出し。エラー応答は例外にする。
 async function callApi(url, body, { background = false } = {}) {
+  const path = url.split("?", 1)[0];
+  const targets = body?.[FILE_OPERATION_PATH_KEYS.get(path)];
+  const progress = !background && Array.isArray(targets) && targets.length ? { done: 0, total: targets.length } : null;
+  const busy = { label: API_PROGRESS_LABELS[path] ?? nookText("読み込み中"), progress };
+  // HTTPのLAN接続でも利用できる乱数で、処理ごとのIDを作る。
+  const progressId = progress && Array.from(crypto.getRandomValues(new Uint32Array(4)),
+    (value) => value.toString(16).padStart(8, "0")).join("");
+  if (progressId) body = { ...body, progress_id: progressId };
   const options = body
     ? { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(body) }
     : {};
   let response;
   let data = {};
-  const path = url.split("?", 1)[0];
-  const endBusy = background ? null : beginBusy(API_PROGRESS_LABELS[path] ?? nookText("読み込み中"));
+  const endBusy = background ? null : beginBusy(busy);
+  const stopProgress = progressId ? watchProgress(`/api/file-operations/status?${new URLSearchParams({ id: progressId })}`, (value) => {
+    busy.progress = value;
+    renderBusyProgress();
+  }) : null;
   try {
     response = await fetch(url, options);
     try {
@@ -430,6 +493,7 @@ async function callApi(url, body, { background = false } = {}) {
       data = {};
     }
   } finally {
+    stopProgress?.();
     endBusy?.();
   }
   if (!response.ok) throw new Error(nookMessage(data.error) || nookText`通信エラー (${response.status})`);
@@ -973,6 +1037,7 @@ elements.breadcrumb.addEventListener("pointerup", (event) => {
 
 // 関数: 一覧表を描画する。並べ替えた全件のうち、描画済みの行数（最低RENDER_CHUNK）までを描く。
 function renderTable() {
+  renderSearchResultStatus();
   // 消える行のサムネイル待ちを片付ける。
   thumbObserver.disconnect();
   thumbQueue.clear();
@@ -1525,6 +1590,7 @@ async function loadRootNames() {
 
 // 関数: 現在の表示（階層または★一覧）を読み込んで描画する。
 async function loadView({ background = false } = {}) {
+  contentSearchRequest?.abort();
   const version = ++viewLoadVersion;
   const hash = location.hash;
   const isCurrent = () => version === viewLoadVersion && location.hash === hash;
@@ -1590,8 +1656,10 @@ async function loadView({ background = false } = {}) {
       state.lastFolderPath = shared?.originFolder ?? history.state?.searchOriginFolder ?? (state.lastFolderPath || search.scope);
       state.nameEntries = data.entries;
       state.nameTruncated = Boolean(data.truncated);
+      state.nameSearchFailed = Boolean(shared?.nameSearchFailed);
       state.contentEntries = shared?.contentEntries ?? [];
       state.contentStatus = shared?.contentStatus ?? "loading";
+      state.contentProgress = null;
       if (shared && changedView) restoreSearchPresentation(hash, shared);
       state.entries = searchTabEntries();
     } else {
@@ -1615,9 +1683,11 @@ async function loadView({ background = false } = {}) {
       state.search = sharedSearchId === null ? search : { ...search, shareUnavailable: true };
       state.nameEntries = [];
       state.nameTruncated = false;
+      state.nameSearchFailed = mode === "search";
       state.contentEntries = [];
       // ファイル名検索に失敗しても、内容検索は続ける。
       state.contentStatus = sharedSearchId === null ? "loading" : "error";
+      state.contentProgress = null;
     }
     showStatus(nookMessage(error.message), true);
   }
@@ -1656,6 +1726,7 @@ function searchSnapshot() {
     contentEntries: state.contentEntries,
     contentStatus: state.contentStatus,
     nameTruncated: state.nameTruncated,
+    nameSearchFailed: state.nameSearchFailed,
     originFolder: state.lastFolderPath,
     tab: state.searchTab,
     sorted: state.searchSorted,
@@ -1720,35 +1791,72 @@ async function loadContentResults() {
     showStatus(nookText("このリンクに保存された検索結果がありません。検索の見本を指定し直してください"), true);
     return false;
   }
-  const url =
-    state.mode === "search"
-      ? `/api/search/content?${new URLSearchParams({ q, scope })}`
-      : `/api/search/similar?${new URLSearchParams({ path, scope })}`;
-  renderSearchTabs();
-  // 類似検索はタブを出さないので、検索中であることを知らせる（初回はモデルの読み込みで時間がかかる）。
-  if (state.mode === "similar") showStatus(nookText("似たものを検索中…"));
+  const textSearch = state.mode === "search";
+  const endpoint = textSearch ? "/api/search/content" : "/api/search/similar";
+  const params = new URLSearchParams(textSearch ? { q, scope } : { path, scope });
+  const controller = new AbortController();
+  const { signal } = controller;
+  contentSearchRequest = controller;
+  const isCurrent = () => !signal.aborted && token === state.searchToken && state.path === viewPath
+    && location.hash === viewPath && state.similarGroups === null;
+  let stopProgress;
   let data = null;
   let errorMessage = "";
   try {
-    const response = await fetch(url);
+    // 進捗IDが取れない場合も、結果を取得して表示する。
+    const ticket = await fetch("/api/comparisons/start-with-progress", {
+      method: "POST", headers: { "Content-Type": "application/json" }, body: "{}", signal,
+    }).then((response) => response.ok ? response.json() : null).catch(() => null);
+    if (!isCurrent()) return false;
+    if (ticket?.id) {
+      params.set("progress_id", ticket.id);
+      stopProgress = watchProgress(`/api/comparisons/status?${new URLSearchParams({ id: ticket.id })}`, (progress) => {
+        if (!isCurrent()) return;
+        state.contentProgress = progress;
+        renderSearchResultStatus();
+      });
+    }
+    const response = await fetch(`${endpoint}?${params}`, { signal });
     data = await response.json().catch(() => ({}));
     if (!response.ok) errorMessage = nookMessage(data.error) || nookText`通信エラー (${response.status})`;
+    else if (!Array.isArray(data.entries)) errorMessage = nookText("内容検索に失敗しました");
   } catch (error) {
-    errorMessage = nookMessage(error.message);
+    errorMessage = nookMessage(error.message) || nookText("内容検索に失敗しました");
+  } finally {
+    stopProgress?.();
+    if (contentSearchRequest === controller) contentSearchRequest = null;
   }
-  if (token !== state.searchToken || state.path !== viewPath || location.hash !== viewPath || state.similarGroups !== null) return false;
+  if (!isCurrent()) return false;
   if (errorMessage) {
     state.contentStatus = "error";
     showStatus(errorMessage, true);
   } else {
     state.contentStatus = "done";
-    state.contentEntries = Array.isArray(data.entries) ? data.entries : [];
+    state.contentEntries = data.entries;
   }
   refreshSearchEntries();
-  if (!state.nameEntries.length && !state.contentEntries.length && !errorMessage) {
-    showStatus(nookText("一致する項目はありません"));
-  }
   return true;
+}
+
+// 関数: 検索中・失敗・0件を結果欄に残し、進捗はスピナーから確認できるようにする。
+function renderSearchResultStatus() {
+  const search = isSearchMode() && state.similarGroups === null;
+  const loading = search && state.contentStatus === "loading";
+  const contentFailed = search && state.contentStatus === "error" && state.searchTab !== "name";
+  const nameFailed = search && state.nameSearchFailed && state.searchTab !== "content";
+  const empty = search && state.entries.length === 0;
+  const message = loading ? nookText("検索中…")
+    : contentFailed || nameFailed ? nookText("検索に失敗しました")
+      : empty ? nookText("一致する項目はありません") : "";
+  elements.searchResultStatus.hidden = !message;
+  elements.searchResultSpinner.parentElement.hidden = !loading;
+  if (elements.searchResultMessage.textContent !== message) elements.searchResultMessage.textContent = message;
+  const labels = {
+    model: nookText("モデルを読み込み中"), embedding: nookText("エンベディング中"), vectors: nookText("ベクトル読込中"),
+    scope: nookText("対象を集計中"), compare: nookText("比較中"), finish: nookText("結果整理中"),
+  };
+  const progress = state.contentProgress;
+  setSpinnerLabel(elements.searchResultSpinner, loading ? progressLabel(labels[progress?.stage] ?? message, progress) : "");
 }
 
 // 関数: タブ・結果の変化を一覧へ反映する（描いた行数は保つ）。
@@ -2063,8 +2171,8 @@ elements.rowMenu.addEventListener("click", (event) => {
   if (button.dataset.action === "delete") deleteEntries([entry.path]);
   if (button.dataset.action === "rename") renameEntry(entry);
   if (button.dataset.action === "similar") {
-    // 検索結果からは同じ検索先、通常の一覧では現在のフォルダーを使う。
-    navigateSearch(similarHash(entry.path, isSearchMode() ? state.search.scope : state.lastFolderPath));
+    // 空の検索範囲は全共有フォルダーを表す。
+    navigateSearch(similarHash(entry.path, ""));
   }
   if (button.dataset.action === "locate") openLocation(entry);
   if (button.dataset.action === "mkdir") addFolder(entry.path);
@@ -2248,10 +2356,12 @@ const SEARCH_FOLDER_HISTORY_KEY = "explorer-search-folder-history";
 // 状態: 検索モーダルで指定した検索先・見本と、実行中の通信。
 let searchFolder = "";
 let searchReferencePath = "";
-let searchFiles = [];
-// 状態: 選んだカギ見本と、一覧の読み込み順。
+// 状態: ブラウザーから追加した見本と、そのプレビュー用URL。
+const searchFiles = new Map();
+// 状態: 選んだカギ見本、取得済みの項目情報、一覧とサムネイルの版。
 let searchKeyPaths = new Set();
-let searchKeyVersion = 0;
+let searchKeyEntries = new Map();
+let searchKeyVersion = Date.now();
 let searchDraftReady = false;
 let searchDraftHash = "";
 let referenceRequest = null;
@@ -2340,7 +2450,7 @@ function setSearchFolder(path) {
 
 // 関数: ファイルやカギを指定した見本検索かどうかを判定する。
 function hasSearchReference() {
-  return Boolean(searchReferencePath || searchFiles.length || (usesSearchKeys() && searchKeyPaths.size));
+  return Boolean(searchReferencePath || searchFiles.size || (usesSearchKeys() && searchKeyPaths.size));
 }
 
 // 関数: チェックが有効な間だけ選択済みのカギ見本を使う。
@@ -2363,6 +2473,7 @@ function syncSearchKeyTiles() {
 
 // 関数: 台帳に残るカギ付きファイルを表示し、外れたタグの選択を解除する。
 function renderSearchKeyList(entries) {
+  searchKeyEntries = new Map(entries.map((entry) => [entry.path, entry]));
   const tiles = entries.map((entry) => {
     const tile = document.createElement("button");
     tile.type = "button";
@@ -2393,27 +2504,64 @@ function renderSearchKeyList(entries) {
   renderSearchFiles();
 }
 
+// 関数: 見本の画像や動画フレームを表示し、プレビューできないときは種類アイコンを表示する。
+function searchFileThumbnail(entry, source) {
+  const frame = document.createElement("span");
+  frame.className = "search-file-thumbnail";
+  const video = source && entryKind(entry) === "video";
+  const media = source ? document.createElement(video ? "video" : "img")
+    : entry.path && thumbImage(entry, { standalone: true });
+  if (!media) {
+    frame.append(fileTypeIcon(entry, "search-file-thumbnail-icon"));
+    return frame;
+  }
+  media.setAttribute("aria-hidden", "true");
+  media.addEventListener("error", () => media.replaceWith(fileTypeIcon(entry, "search-file-thumbnail-icon")), { once: true });
+  if (video) {
+    media.muted = true;
+    media.playsInline = true;
+    media.preload = "metadata";
+    media.addEventListener("loadedmetadata", () => {
+      if (media.duration > 0) media.currentTime = Math.min(0.1, media.duration / 2);
+    }, { once: true });
+    media.src = source;
+  } else if (source) {
+    media.alt = "";
+    media.decoding = "async";
+    media.src = source;
+  }
+  frame.append(media);
+  return frame;
+}
+
 // 関数: 見本を一覧に並べ、個別に取り除けるようにする。
 function renderSearchFiles() {
-  const files = searchFiles.map((file) => ({ name: file.name, remove: () => {
-    searchFiles = searchFiles.filter((item) => item !== file);
-  } }));
   const keyPaths = usesSearchKeys() ? [...searchKeyPaths] : [];
   const paths = new Set([searchReferencePath, ...keyPaths].filter(Boolean));
-  files.unshift(...Array.from(paths, (path) => ({ name: lastName(path), remove: () => {
-    if (usesSearchKeys()) searchKeyPaths.delete(path);
-    if (searchReferencePath === path) searchReferencePath = "";
-  } })));
-  elements.searchFilesList.replaceChildren(...files.map(({ name, remove }) => {
+  const files = Array.from(paths, (path) => {
+    const entry = searchKeyEntries.get(path) || state.entries.find((item) => item.path === path)
+      || { path, name: lastName(path), mtime: searchKeyVersion };
+    return { entry, remove: () => {
+      if (usesSearchKeys()) searchKeyPaths.delete(path);
+      if (searchReferencePath === path) searchReferencePath = "";
+    } };
+  });
+  for (const [entry, source] of searchFiles) {
+    files.push({ entry, source, remove: () => {
+      if (source) URL.revokeObjectURL(source);
+      searchFiles.delete(entry);
+    } });
+  }
+  elements.searchFilesList.replaceChildren(...files.map(({ entry, source, remove }) => {
     const item = document.createElement("li");
     const label = document.createElement("span");
-    label.textContent = name;
+    label.textContent = entry.name;
     const button = document.createElement("button");
     button.type = "button";
     button.textContent = "✖";
-    button.setAttribute("aria-label", nookText`見本から ${name} を外す`);
+    button.setAttribute("aria-label", nookText`見本から ${entry.name} を外す`);
     button.addEventListener("click", () => { remove(); renderSearchFiles(); });
-    item.append(label, button);
+    item.append(searchFileThumbnail(entry, source), label, button);
     return item;
   }));
   elements.searchFilesList.hidden = files.length === 0;
@@ -2422,14 +2570,29 @@ function renderSearchFiles() {
   updateSearchThreshold();
 }
 
-// 関数: ファイル選択・ドロップで渡された見本を今回の一覧に足す。
+// 関数: 選択・ドロップ・貼り付けで渡された見本を今回の一覧に足す。
 function addSearchFiles(files) {
+  const previousCount = searchFiles.size;
   for (const file of files) {
-    if (!searchFiles.some((other) => other.name === file.name && other.size === file.size && other.lastModified === file.lastModified)) {
-      searchFiles.push(file);
-    }
+    const duplicate = [...searchFiles.keys()].some((other) =>
+      other.name === file.name && other.size === file.size && other.lastModified === file.lastModified);
+    if (duplicate) continue;
+    const kind = entryKind(file);
+    searchFiles.set(file, kind === "image" || kind === "video" ? URL.createObjectURL(file) : null);
   }
   renderSearchFiles();
+  if (searchFiles.size > previousCount) {
+    elements.searchFilesList.scrollTop = elements.searchFilesList.scrollHeight;
+    if (!referenceRequest) elements.searchProgress.hidden = true;
+  }
+}
+
+// 関数: ブラウザーが拡張子を付けずに渡した画像に、登録処理が認識できる名前を付ける。
+function clipboardSearchFile(file) {
+  if (entryKind(file) === "image") return file;
+  const extension = file.type.split("/")[1]?.replace(/^x-ms-/, "");
+  if (KIND_BY_EXTENSION[extension] !== "image") return null;
+  return new File([file], `${file.name || "clipboard"}.${extension}`, { type: file.type, lastModified: file.lastModified });
 }
 
 // 関数: 入力を保って検索モーダルを開く。別の検索結果を表示中なら、その検索条件を入れる。
@@ -2476,6 +2639,22 @@ elements.searchKeyEnabled.addEventListener("change", renderSearchFiles);
 elements.searchFilesInput.addEventListener("change", () => {
   addSearchFiles(elements.searchFilesInput.files);
   elements.searchFilesInput.value = "";
+});
+// イベント: ダイアログ内に貼り付けた画像を見本に追加する。
+elements.searchDialog.addEventListener("paste", (event) => {
+  const clipboard = event.clipboardData;
+  if (!clipboard) return;
+  const files = clipboard.files.length ? [...clipboard.files]
+    : [...clipboard.items].filter((item) => item.kind === "file").map((item) => item.getAsFile()).filter(Boolean);
+  const images = files.filter((file) => file.type.startsWith("image/") || (!file.type && entryKind(file) === "image"));
+  if (!images.length) return;
+  event.preventDefault();
+  const references = images.map(clipboardSearchFile).filter(Boolean);
+  if (references.length) addSearchFiles(references);
+  if (references.length < images.length) {
+    elements.searchProgress.textContent = nookText("見本に使えない種類のファイルです");
+    elements.searchProgress.hidden = false;
+  }
 });
 elements.searchDialog.addEventListener("dragover", (event) => {
   if (!event.dataTransfer?.types.includes("Files")) return;
@@ -2529,7 +2708,7 @@ elements.searchForm.addEventListener("submit", async (event) => {
   const form = new FormData();
   const keyPaths = usesSearchKeys() ? [...searchKeyPaths] : [];
   form.append("options", JSON.stringify({ q, scope, path, key_paths: keyPaths, threshold }));
-  for (const file of searchFiles) form.append("files", file);
+  for (const file of searchFiles.keys()) form.append("files", file);
   const request = new AbortController();
   referenceRequest = request;
   elements.searchSubmit.disabled = true;
@@ -3279,11 +3458,9 @@ function setSyncRunning(running, progress = null) {
   updateBackgroundSpinner();
 }
 
-// 状態: 同期・RAG登録それぞれが実行中か（どちらかの間はツールバーのスピナーを出す）。
+// 状態: 台帳更新からRAG登録までの同期の進捗。
 let syncRunning = false;
-let ragRunning = false;
 let syncProgress = null;
-let ragProgress = null;
 // 状態: 一括修復・一括分割の実行中か。
 let repairRunning = false;
 let splitRunning = false;
@@ -3299,7 +3476,7 @@ function syncProgressLabel(progress) {
   const stages = {
     prepare: nookText("台帳を準備中"), scan: nookText("フォルダーを探索中"), files: nookText("ファイル確認"), "new-files": nookText("見つかったファイルを確認"),
     folders: nookText("フォルダーの更新日時を確認"), listings: nookText("更新フォルダーの中身を確認"),
-    videos: nookText("動画情報を確認"), ledger: nookText("台帳を更新中"), rag: nookText("変更分のRAG登録"),
+    videos: nookText("動画情報を確認"), ledger: nookText("台帳を更新中"), rag: nookText("RAG登録中"),
   };
   const stage = stages[progress?.stage];
   const scope = progress?.folder ? `・${progress.folder}` : "";
@@ -3333,7 +3510,6 @@ function updateBackgroundSpinner() {
   const spinnerElement = document.getElementById("sync-spinner");
   const label = [
     syncRunning && syncProgressLabel(syncProgress),
-    ragRunning && progressLabel(nookText("RAG登録中"), ragProgress, nookText("件")),
     repairRunning && progressLabel(repairProgress?.scanning ? nookText("修復対象を確認中") : nookText("修復中"), repairProgress, nookText("本")),
     splitRunning && progressLabel(splitProgress?.scanning ? nookText("分割対象を確認中") : nookText("分割中"), splitProgress, nookText("本")),
     eventBackgroundProgress,
@@ -3345,8 +3521,16 @@ function updateBackgroundSpinner() {
 }
 
 // 関数: 同期の結果を✖で閉じるまで残る表示で出す（ほかの表示はこの下に出る）。
-function showSyncToast(message, isError = false) {
+function showSyncToast(message, isError = false, failures = []) {
   elements.syncToastMessage.textContent = message;
+  const items = document.createDocumentFragment();
+  for (const { stage, path, error } of failures) {
+    const item = document.createElement("li");
+    item.textContent = `${stage} ${path} — ${nookMessage(error)}`;
+    items.append(item);
+  }
+  elements.syncToastErrors.replaceChildren(items);
+  elements.syncToastErrors.hidden = !failures.length;
   elements.syncToast.classList.toggle("error", isError);
   elements.syncToast.hidden = false;
 }
@@ -3366,7 +3550,7 @@ elements.syncToastClose.addEventListener("click", () => {
   elements.syncToast.hidden = true;
 });
 
-// 関数: 同期の結果を知らせる（読めないフォルダーがあればエラー色）。
+// 関数: 台帳とRAG登録の結果を、失敗したパスと理由を添えて表示する。
 function showSyncResult(data) {
   if (data.error) {
     showSyncToast(nookText`同期に失敗しました: ${nookMessage(data.error)}`, true);
@@ -3375,12 +3559,17 @@ function showSyncResult(data) {
   const result = data.result || {};
   const changes = result.added || result.changed || result.removed
     ? nookText`追加${result.added}・更新${result.changed}・削除${result.removed}` : nookText("変更なし");
-  const failed = result.walk_errors ? nookText`（読めないフォルダー${result.walk_errors}件）` : "";
+  const failed = result.errors?.length ? nookText`、失敗${result.errors.length}件` : "";
   const rag = result.rag?.result;
-  const ragError = result.rag?.error;
-  const registration = ragError ? nookText`／RAG登録失敗: ${nookMessage(ragError)}` : rag
+  const ragError = result.rag?.error || rag?.error;
+  const registration = rag
     ? nookText`／RAG 新規${rag.indexed}・再利用${rag.reused}・解除${rag.removed}・失敗${rag.failed}` : "";
-  showSyncToast(nookText`同期完了: ${changes}${failed}${registration}`, Boolean(result.walk_errors || ragError || rag?.failed));
+  const ragFailure = ragError ? nookText`／RAG登録失敗: ${nookMessage(ragError)}` : "";
+  const failures = [
+    ...(result.errors || []).map((entry) => ({ ...entry, stage: nookText("同期") })),
+    ...(rag?.errors || []).map((entry) => ({ ...entry, stage: nookText("RAG登録") })),
+  ];
+  showSyncToast(nookText`同期完了: ${changes}${failed}${registration}${ragFailure}`, Boolean(failures.length || ragError), failures);
 }
 
 // 関数: 同期の状態を取得する（待ち中の問い合わせは画面を操作中表示にしない）。
@@ -3397,7 +3586,7 @@ async function fetchSyncState(method = "GET") {
 }
 
 // 関数: 同期の完了を待ち、終わったら結果を出して今の一覧を読み直す。
-function waitSync(ledgerRefreshed = false) {
+function waitSync() {
   clearTimeout(syncPollTimer);
   syncPollTimer = setTimeout(async () => {
     let data;
@@ -3410,10 +3599,7 @@ function waitSync(ledgerRefreshed = false) {
     }
     if (data.running) {
       setSyncRunning(true, data.progress);
-      if (data.registering && !ledgerRefreshed) {
-        loadView();
-      }
-      waitSync(ledgerRefreshed || data.registering);
+      waitSync();
       return;
     }
     setSyncRunning(false);
@@ -3421,98 +3607,6 @@ function waitSync(ledgerRefreshed = false) {
     loadView();
   }, SYNC_POLL_INTERVAL);
 }
-
-// ===== ⋮メニュー（RAG登録） =====
-
-// 状態: RAG登録の完了待ちタイマー。
-let ragPollTimer = null;
-
-// 関数: RAG登録の実行中表示（進み具合付き）を切り替える。
-function setRagRunning(running, progress = null) {
-  ragRunning = running;
-  ragProgress = progress;
-  elements.ragIndexButton.disabled = running;
-  const count = progress && progress.total ? ` ${progress.done}/${progress.total}` : "";
-  elements.ragIndexButton.textContent = running ? nookText`RAG登録中…${count}` : nookText("RAG登録");
-  updateBackgroundSpinner();
-}
-
-// 関数: RAG登録の結果を知らせる（失敗があればエラー色）。
-function showRagResult(data) {
-  if (data.error) {
-    showSyncToast(nookText`RAG登録に失敗しました: ${nookMessage(data.error)}`, true);
-    return;
-  }
-  const result = data.result || {};
-  const first = (result.errors || [])[0];
-  const detail = first ? nookText`（例: ${first.path.split(/[\\/]/).pop()}: ${nookMessage(first.error)}）` : "";
-  showSyncToast(
-    nookText`RAG登録完了: 新規${result.indexed || 0}・再利用${result.reused || 0}・失敗${result.failed || 0}・解除${result.removed || 0}${detail}`,
-    Boolean(result.failed),
-  );
-}
-
-// 関数: RAG登録の状態を取得する。
-async function fetchRagState(method = "GET") {
-  const response = await fetch("/api/rag/index", { method });
-  const data = await response.json().catch(() => ({}));
-  if (!response.ok) throw new Error(nookMessage(data.error) || nookText`通信エラー (${response.status})`);
-  return data;
-}
-
-// 関数: RAG登録の完了を待ち、終わったら結果を出す（検索結果の表示中は検索し直す）。
-function waitRag() {
-  clearTimeout(ragPollTimer);
-  ragPollTimer = setTimeout(async () => {
-    let data;
-    try {
-      data = await fetchRagState();
-    } catch (error) {
-      setRagRunning(false);
-      showSyncToast(nookText`RAG登録に失敗しました: ${nookMessage(error.message)}`, true);
-      return;
-    }
-    if (data.running) {
-      setRagRunning(true, data.progress);
-      waitRag();
-      return;
-    }
-    setRagRunning(false);
-    showRagResult(data);
-    if (isSearchMode()) loadView();
-  }, SYNC_POLL_INTERVAL);
-}
-
-// イベント: RAG登録を選ぶと、台帳との差分の登録を始めて完了を待つ。
-elements.ragIndexButton.addEventListener("click", async () => {
-  setToolMenuOpen(false);
-  setRagRunning(true);
-  elements.syncToast.hidden = true;
-  showStatus(nookText("RAG登録を始めました（台帳にあるファイルが対象。先に同期すると新しいファイルも入ります）"));
-  try {
-    const data = await fetchRagState("POST");
-    if (data.running) waitRag();
-    else {
-      setRagRunning(false);
-      showRagResult(data);
-    }
-  } catch (error) {
-    setRagRunning(false);
-    showSyncToast(nookText`RAG登録に失敗しました: ${nookMessage(error.message)}`, true);
-  }
-});
-
-// 初期化: 開いた時点でRAG登録中なら、実行中表示にして完了を待つ。
-fetchRagState()
-  .then((data) => {
-    if (data.running) {
-      setRagRunning(true, data.progress);
-      waitRag();
-    }
-  })
-  .catch(() => {
-    // 状態が取れなくても一覧の表示は続ける
-  });
 
 // ===== Eventトリマー =====
 

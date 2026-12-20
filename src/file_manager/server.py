@@ -1287,6 +1287,7 @@ def delete_entries(
     rag_state_path: Path | None = None,
     *,
     remove_entry=None,
+    report_progress: Callable[[int], None] | None = None,
 ) -> list[dict]:
     """指定項目を完全に削除して台帳と★（とRAGの登録状態）からも消し、1件ごとの結果を返す。"""
     results = []
@@ -1331,6 +1332,8 @@ def delete_entries(
         except (ExplorerError, OSError, RuntimeError, sqlite3.Error) as error:
             connection.rollback()
             results.append({"path": virtual_path, "ok": False, "error": _message(error)})
+        if report_progress is not None:
+            report_progress(len(results))
     return results
 
 
@@ -1355,6 +1358,7 @@ def available_name(directory: Path, name: str) -> str:
 def paste_entries(
     roots: list[Path], connection: sqlite3.Connection, sources: list[str], destination: str,
     rag_state_path: Path | None = None,
+    *, report_progress: Callable[[int], None] | None = None,
 ) -> list[dict]:
     """コピー元を宛先フォルダーへ複製して台帳（とRAGの登録状態）へ追加し、1件ごとの結果を返す。"""
     if not destination:
@@ -1397,6 +1401,8 @@ def paste_entries(
         except (ExplorerError, OSError, shutil.Error, sqlite3.Error) as error:
             connection.rollback()
             results.append({"path": virtual_path, "ok": False, "error": _message(error)})
+        if report_progress is not None:
+            report_progress(len(results))
     return results
 
 
@@ -1471,6 +1477,7 @@ def move_entries(
     destination: str,
     stars_path: Path | None = None,
     rag_state_path: Path | None = None,
+    *, report_progress: Callable[[int], None] | None = None,
 ) -> list[dict]:
     """項目を宛先フォルダーへ移動して台帳・★・サムネイル（とRAGの登録状態）も引き継ぎ、1件ごとの結果を返す。
 
@@ -1529,7 +1536,39 @@ def move_entries(
         except (ExplorerError, OSError, shutil.Error, sqlite3.Error) as error:
             connection.rollback()
             results.append({"path": virtual_path, "ok": False, "error": _message(error)})
+        if report_progress is not None:
+            report_progress(len(results))
     return results
+
+
+# 状態: 実行中の移動・削除・コピーの進捗をリクエストごとに保持する。
+_FILE_OPERATION_PROGRESS: dict[str, tuple[int, int]] = {}
+_FILE_OPERATION_PROGRESS_LOCK = threading.Lock()
+
+
+@contextmanager
+def _track_file_operation(progress_id: str | None, total: int):
+    """処理中だけ進捗を公開し、完了または失敗時に破棄する。"""
+    if progress_id is None:
+        yield None
+        return
+    if not isinstance(progress_id, str) or not re.fullmatch(r"[0-9a-f]{32}", progress_id):
+        raise ExplorerError("進捗IDが不正です")
+    with _FILE_OPERATION_PROGRESS_LOCK:
+        if progress_id in _FILE_OPERATION_PROGRESS:
+            raise ExplorerError("同じ進捗IDで処理を実行中です", 409)
+        _FILE_OPERATION_PROGRESS[progress_id] = (0, total)
+
+    def report(done: int) -> None:
+        """確定した件数を進捗に反映する。"""
+        with _FILE_OPERATION_PROGRESS_LOCK:
+            _FILE_OPERATION_PROGRESS[progress_id] = (done, total)
+
+    try:
+        yield report
+    finally:
+        with _FILE_OPERATION_PROGRESS_LOCK:
+            del _FILE_OPERATION_PROGRESS[progress_id]
 
 
 def _check_new_name(name: str) -> str:
@@ -3563,7 +3602,7 @@ def sync_state(rag_state_path: Path | None = None) -> dict:
     if result["registering"] and rag_state_path is not None:
         try:
             status = rag_job.read_status(rag_state_path)
-            if status["running"] and status.get("pending_only") and status["progress"] is not None:
+            if status["running"] and status.get("include_unregistered") and status["progress"] is not None:
                 result["progress"] = {**status["progress"], "stage": "rag"}
         except OSError:
             pass  # 状態ファイルを読めない間も同期状態は返す。
@@ -3588,7 +3627,7 @@ def start_sync(roots: list[Path], ledger_path: Path, rag_state_path: Path | None
 
 
 def _run_sync(roots: list[Path], ledger_path: Path, rag_state_path: Path | None = None) -> None:
-    """台帳を差分更新し、同期で変わったファイルのRAG登録結果まで状態へ残す。"""
+    """台帳を差分更新し、未登録分を含めたRAG登録結果まで状態へ残す。"""
     result, error = None, ""
 
     def report(folder: Path, stage: str, done: int, total: int | None) -> None:
@@ -3611,15 +3650,17 @@ def _run_sync(roots: list[Path], ledger_path: Path, rag_state_path: Path | None 
                 connection, roots, progress=lambda text: LOGGER.info("同期: %s", text), pause=_wait_operations,
                 check_modified=check_modified, report_progress=report,
             )
-            pending = rag_state_path is not None and connection.execute("SELECT 1 FROM rag_pending LIMIT 1").fetchone()
         finally:
             connection.close()
-        LOGGER.info("台帳の同期完了: %s", result)
-        if pending:
+        LOGGER.info("台帳の同期完了: %s", {key: value for key, value in result.items() if key != "errors"})
+        if rag_state_path is not None:
             with _SYNC_LOCK:
                 _SYNC_STATE.update(registering=True, progress={"stage": "rag", "done": 0, "total": None})
             try:
-                result["rag"] = rag_job.start(roots, ledger_path, rag_state_path, RAG_WORKER_PATH, pending_only=True)
+                result["rag"] = rag_job.start(
+                    roots, ledger_path, rag_state_path, RAG_WORKER_PATH,
+                    include_unregistered=True,
+                )
             except Exception as exception:  # noqa: BLE001  台帳は確定済みなので登録の失敗として返す
                 LOGGER.exception("同期後のRAG登録に失敗しました")
                 result["rag"] = {"error": _message(exception)}
@@ -3703,17 +3744,21 @@ def content_entries(
 def search_contents(
     roots: list[Path], connection: sqlite3.Connection, query: str, scope: str,
     starred: dict[str, int], rag_state_path: Path,
+    *, report_progress: Callable[[str, int, int], None] = _ignore_comparison_progress,
 ) -> dict:
     """文章で内容を検索する（初回はモデル・Qdrantを起動する）。"""
     from file_manager.content_search import search as rag_search
 
-    results = rag_search.search_text(_search_query(query), search_scope_keys(roots, scope), rag_state_path)
+    results = rag_search.search_text(
+        _search_query(query), search_scope_keys(roots, scope), rag_state_path, report_progress=report_progress,
+    )
     return {"entries": content_entries(roots, connection, results, starred)}
 
 
 def search_similar(
     roots: list[Path], connection: sqlite3.Connection, virtual_path: str, scope: str,
     starred: dict[str, int], rag_state_path: Path,
+    *, report_progress: Callable[[str, int, int], None] = _ignore_comparison_progress,
 ) -> dict:
     """ファイルに似た内容を検索する。"""
     from file_manager.content_search import search as rag_search
@@ -3722,7 +3767,7 @@ def search_similar(
     if not source.is_file():
         raise ExplorerError("ファイルが見つかりません", 404)
     results = rag_search.search_similar(
-        source, search_scope_keys(roots, scope), rag_state_path, _extract_comic
+        source, search_scope_keys(roots, scope), rag_state_path, _extract_comic, report_progress=report_progress,
     )
     return {"entries": content_entries(roots, connection, results, starred)}
 
@@ -3911,18 +3956,6 @@ def similar_group_entries(
             info["location"] = path.rsplit("/", 1)[0]
             entries.append(info)
     return {"entries": entries}
-
-
-def rag_index_state(rag_state_path: Path) -> dict:
-    """RAG登録の実行状態を返す（登録プロセスが書いた状態JSONを読む）。"""
-    return rag_job.read_status(rag_state_path)
-
-
-def start_rag_index(roots: list[Path], ledger_path: Path, rag_state_path: Path) -> dict:
-    """RAG登録プロセスを起動して状態を返す。実行中なら新たに起動しない。"""
-    if not ledger_path.is_file():
-        raise ExplorerError(f"ファイル台帳が見つかりません: {ledger_path}", 500)
-    return rag_job.start(list(roots), ledger_path, rag_state_path, RAG_WORKER_PATH)
 
 
 # 定数: JSON応答をgzipで縮める大きさの下限（バイト）。
@@ -4560,6 +4593,11 @@ class ExplorerRequestHandler(BaseHTTPRequestHandler):
         if url.path == "/api/comparisons/status":
             self._send_json(200, {"progress": _comparison_progress(_query_value(query, "id"))})
             return
+        if url.path == "/api/file-operations/status":
+            with _FILE_OPERATION_PROGRESS_LOCK:
+                progress = _FILE_OPERATION_PROGRESS.get(_query_value(query, "id"))
+            self._send_json(200, {"progress": {"done": progress[0], "total": progress[1]} if progress else None})
+            return
         if url.path == "/locale.js" or url.path in STATIC_FILES:
             if url.path == "/locale.js":
                 content_type = "text/javascript; charset=utf-8"
@@ -4589,11 +4627,8 @@ class ExplorerRequestHandler(BaseHTTPRequestHandler):
             self.end_headers()
             self.wfile.write(body)
             return
-        if url.path == "/api/sync":
+        if url.path in {"/api/sync", "/api/rag/index"}:
             self._send_json(200, sync_state(self.rag_state_path))
-            return
-        if url.path == "/api/rag/index":
-            self._send_json(200, rag_index_state(self.rag_state_path))
             return
         if url.path == "/api/repair/batch":
             # 一括修復の進み具合（修復中のファイルごとの進み具合も含む）。
@@ -4810,15 +4845,9 @@ class ExplorerRequestHandler(BaseHTTPRequestHandler):
             except (OSError, sqlite3.Error) as error:
                 self._send_json(500, {"error": _message(error)})
             return
-        if self.path == "/api/sync":
+        if self.path in {"/api/sync", "/api/rag/index"}:
             try:
                 self._send_json(200, start_sync(self.roots, self.ledger_path, self.rag_state_path))
-            except ExplorerError as error:
-                self._send_json(error.status, {"error": str(error)})
-            return
-        if self.path == "/api/rag/index":
-            try:
-                self._send_json(200, start_rag_index(self.roots, self.ledger_path, self.rag_state_path))
             except ExplorerError as error:
                 self._send_json(error.status, {"error": str(error)})
             return
@@ -4886,11 +4915,25 @@ class ExplorerRequestHandler(BaseHTTPRequestHandler):
             try:
                 body = self._read_json()
                 connection = open_ledger(self.ledger_path)
-                if self.path == "/api/delete":
-                    results = delete_entries(
-                        self.roots, connection, _string_list(body.get("paths")), self.stars_path,
-                        self.rag_state_path,
-                    )
+                if self.path in {"/api/delete", "/api/paste", "/api/move"}:
+                    paths = _string_list(body.get("paths" if self.path == "/api/delete" else "sources"))
+                    destination = str(body.get("destination", ""))
+                    with _track_file_operation(body.get("progress_id"), len(paths)) as report:
+                        if self.path == "/api/delete":
+                            results = delete_entries(
+                                self.roots, connection, paths, self.stars_path, self.rag_state_path,
+                                report_progress=report,
+                            )
+                        elif self.path == "/api/paste":
+                            results = paste_entries(
+                                self.roots, connection, paths, destination, self.rag_state_path,
+                                report_progress=report,
+                            )
+                        else:
+                            results = move_entries(
+                                self.roots, connection, paths, destination, self.stars_path, self.rag_state_path,
+                                report_progress=report,
+                            )
                     self._send_json(200, {"results": results})
                 elif self.path == "/api/duplicates/delete":
                     ticket_id = body.get("comparison_id")
@@ -4904,25 +4947,6 @@ class ExplorerRequestHandler(BaseHTTPRequestHandler):
                         self._send_json(200, {"cancelled": True, "results": error.results or []})
                     else:
                         self._send_json(200, {"results": results})
-                elif self.path == "/api/paste":
-                    results = paste_entries(
-                        self.roots,
-                        connection,
-                        _string_list(body.get("sources")),
-                        str(body.get("destination", "")),
-                        self.rag_state_path,
-                    )
-                    self._send_json(200, {"results": results})
-                elif self.path == "/api/move":
-                    results = move_entries(
-                        self.roots,
-                        connection,
-                        _string_list(body.get("sources")),
-                        str(body.get("destination", "")),
-                        self.stars_path,
-                        self.rag_state_path,
-                    )
-                    self._send_json(200, {"results": results})
                 elif self.path == "/api/tags":
                     self._send_json(200, tag_action(self.roots, connection, self.stars_path, body))
                 elif self.path == "/api/stars":
@@ -5009,23 +5033,31 @@ class ExplorerRequestHandler(BaseHTTPRequestHandler):
                 data = search_names(self.roots, connection, _query_value(query, "q"), scope, starred)
             elif self.rag_state_path is None:
                 raise ExplorerError("内容検索は無効です", 503)
-            elif path == "/api/search/content":
-                data = search_contents(
-                    self.roots, connection, _query_value(query, "q"), scope, starred, self.rag_state_path
-                )
             elif path == "/api/search/groups":
                 data = search_similar_groups(
                     self.roots, connection, _query_value(query, "path"), self.rag_state_path,
                 )
             else:
-                data = search_similar(
-                    self.roots, connection, _query_value(query, "path"), scope, starred, self.rag_state_path
-                )
+                ticket_id = _query_value(query, "progress_id") or None
+                with _comparison_checkpoint(ticket_id):
+                    report = _comparison_reporter(ticket_id)
+                    if path == "/api/search/content":
+                        data = search_contents(
+                            self.roots, connection, _query_value(query, "q"), scope, starred, self.rag_state_path,
+                            report_progress=report,
+                        )
+                    else:
+                        data = search_similar(
+                            self.roots, connection, _query_value(query, "path"), scope, starred, self.rag_state_path,
+                            report_progress=report,
+                        )
             if star_error:
                 data["star_error"] = star_error
             self._send_json(200, data)
         except ExplorerError as error:
             self._send_json(error.status, {"error": str(error)})
+        except _ComparisonCancelled:
+            self._send_json(409, {"error": "検索を中止しました"})
         except (OSError, sqlite3.Error) as error:
             self._send_json(500, {"error": _message(error)})
         except ValueError as error:

@@ -475,6 +475,18 @@ body:not(.view-grid) .file-table td.thumb-detail-cell {
   pointer-events: auto;
 }
 
+.sync-toast-errors {
+  max-height: min(36vh, 16rem);
+  margin-block: 0.5em 0;
+  padding-inline-start: 1.5em;
+  overflow-y: auto;
+  overscroll-behavior: contain;
+}
+
+.sync-toast-errors li + li {
+  margin-block-start: 0.4em;
+}
+
 .toast-close {
   flex: none;
   width: 32px;
@@ -848,6 +860,22 @@ body.view-list .col-kind {
   background: var(--surface);
   color: var(--text);
   text-align: center;
+}
+
+.spinner-count {
+  display: none;
+  margin-inline-start: 0.5em;
+}
+
+.spinner-status.is-visible .spinner-count:not([hidden]),
+#spinner-trigger:focus-visible + .spinner-status .spinner-count:not([hidden]) {
+  display: inline;
+}
+
+@media (hover: hover) {
+  #spinner-trigger:hover + .spinner-status .spinner-count:not([hidden]) {
+    display: inline;
+  }
 }
 
 @media (hover: none) {
@@ -2205,7 +2233,6 @@ body.view-grid .file-table tbody tr.folder-thumb .thumb {
 .search-files-list li {
   display: flex;
   align-items: center;
-  justify-content: space-between;
   gap: 8px;
   padding: 6px 8px;
   border: 1px solid var(--accent);
@@ -2217,9 +2244,32 @@ body.view-grid .file-table tbody tr.folder-thumb .thumb {
   margin-top: 6px;
 }
 
-.search-files-list span {
+.search-files-list li > span:not(.search-file-thumbnail) {
+  flex: 1;
   min-width: 0;
   overflow-wrap: anywhere;
+}
+
+.search-file-thumbnail {
+  display: grid;
+  flex: 0 0 64px;
+  height: 44px;
+  place-items: center;
+  overflow: hidden;
+  border-radius: 4px;
+  background: var(--surface);
+}
+
+.search-file-thumbnail img,
+.search-file-thumbnail video {
+  width: 100%;
+  height: 100%;
+  object-fit: contain;
+}
+
+.search-file-thumbnail img.search-file-thumbnail-icon {
+  width: 28px;
+  height: 28px;
 }
 
 .search-files-list button {
@@ -2333,6 +2383,30 @@ body.view-grid .file-table tbody tr.folder-thumb .thumb {
 
 .search-tabs[hidden] {
   display: none;
+}
+
+.search-result-status:not([hidden]) {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  gap: 8px;
+  min-height: 48px;
+  margin-block: 8px;
+  color: var(--muted);
+  text-align: center;
+}
+
+.search-result-progress {
+  position: relative;
+}
+
+.search-result-progress .sync-spinner:not([hidden]) {
+  width: 32px;
+  min-height: 32px;
+}
+
+.search-result-progress .spinner-hint {
+  inset-inline: 0 auto;
 }
 
 .search-tabs button {

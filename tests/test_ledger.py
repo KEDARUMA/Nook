@@ -131,6 +131,25 @@ class LedgerTests(unittest.TestCase):
         self.assertIn(str(self.folder / "sub" / "new.mp4"), self.paths())
         self.assertNotIn(str(self.folder / "sub" / "short.mkv"), self.paths())
 
+    def test_unreadable_new_file_is_reported_and_retried(self):
+        """情報を読めなかったファイルを報告し、次回は同じフォルダーを再確認する。"""
+        self.update()
+        new_file = self.folder / "new.txt"
+        new_file.write_text("new", encoding="utf-8")
+        self.touch_dir(self.folder)
+        original_stat = ledger._stat
+
+        def stat(path):
+            """対象のファイルだけ読み取り失敗を返す。"""
+            return (path, PermissionError("読み取れません")) if path == new_file else original_stat(path)
+
+        with mock.patch.object(ledger, "_stat", stat):
+            summary = self.update()
+        self.assertEqual(summary["errors"], [{"path": str(new_file), "error": "読み取れません"}])
+        self.assertNotIn(str(new_file), self.paths())
+        self.assertEqual(self.update()["added"], 1)
+        self.assertIn(str(new_file), self.paths())
+
     def test_content_change_is_ignored_without_full(self):
         """フォルダーが変わらない中身だけの更新は、通常の更新では拾わない。"""
         self.update()

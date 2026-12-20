@@ -84,16 +84,19 @@ def read_status(state_path: Path) -> dict:
 
 def start(
     roots: list[Path], ledger_path: Path, state_path: Path, worker: Path, *, pending_only: bool = False,
+    include_unregistered: bool = False,
 ) -> dict:
-    """登録を起動する。同期からの差分登録は、先行処理と自身の終了を待つ。
+    """登録を起動する。同期からの登録は、先行処理と自身の終了を待つ。
 
     ロックは起動側で取ってから子へfdごと引き継ぐので、起動直後の確認や連打でも二重に起動しない。
     """
-    fd = _try_lock(lock_path(state_path), wait=pending_only)
+    wait = pending_only or include_unregistered
+    fd = _try_lock(lock_path(state_path), wait=wait)
     if fd is None:
         return read_status(state_path)
     try:
-        status = {**IDLE_STATUS, "running": True, "pending_only": pending_only}
+        status = {**IDLE_STATUS, "running": True, "pending_only": pending_only,
+                  "include_unregistered": include_unregistered}
         write_status(status_path(state_path), status)
         log = log_path(state_path)
         log.parent.mkdir(parents=True, exist_ok=True)
@@ -103,13 +106,15 @@ def start(
             command += ["--root", str(root)]
         if pending_only:
             command.append("--pending-only")
+        if include_unregistered:
+            command.append("--include-unregistered")
         try:
             with log.open("ab") as output:
                 process = subprocess.Popen(
                     command, cwd=str(worker.parent), stdin=subprocess.DEVNULL, stdout=output,
                     stderr=subprocess.STDOUT, pass_fds=(fd,), start_new_session=True,
                 )
-            if pending_only:
+            if wait:
                 process.wait()
                 status = _load_status(status_path(state_path))
                 if status["running"]:

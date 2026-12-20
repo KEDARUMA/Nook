@@ -83,7 +83,6 @@
           <div id="tool-menu" class="tool-menu" role="menu" hidden>
             <button id="copy-url-button" class="tool-menu-item" type="button" role="menuitem">現在のURLをコピー</button>
             <button id="sync-button" class="tool-menu-item" type="button" role="menuitem">同期</button>
-            <button id="rag-index-button" class="tool-menu-item" type="button" role="menuitem">RAG登録</button>
             <!-- 選んだ項目（なければ今のフォルダー配下）の直せる動画をまとめて修復する -->
             <button id="repair-batch-button" class="tool-menu-item" type="button" role="menuitem">修復</button>
             <!-- 選んだ項目（なければすべての共有フォルダー）の10分以上の動画を場面ごとに分割する -->
@@ -115,6 +114,14 @@
     <div id="drag-ghost" class="drag-ghost" hidden></div>
 
     <main class="explorer">
+      <div id="search-result-status" class="search-result-status" hidden>
+        <div class="search-result-progress" hidden>
+          <button id="search-result-spinner" class="sync-spinner" type="button" aria-label="処理の進捗"
+                  aria-controls="search-result-progress" data-spinner-progress></button>
+          <span id="search-result-progress" class="spinner-hint"></span>
+        </div>
+        <span id="search-result-message" role="status"></span>
+      </div>
       <table class="file-table">
         <thead>
           <tr>
@@ -531,7 +538,10 @@
     <!-- 状態表示（画面下に縦に積む）。同期の結果は✖で閉じるまで残し、ほかの表示はその下に一時的に出して消える -->
     <div class="toast-stack">
       <div id="sync-toast" class="toast sticky-toast" role="status" aria-live="polite" hidden>
-        <span id="sync-toast-message"></span>
+        <div>
+          <span id="sync-toast-message"></span>
+          <ul id="sync-toast-errors" class="sync-toast-errors" tabindex="0" hidden></ul>
+        </div>
         <button id="sync-toast-close" class="toast-close" type="button" aria-label="閉じる" title="閉じる"><svg class="overlay-icon" data-icon="close" aria-hidden="true"></svg></button>
       </div>
       <!-- エラーは✖で閉じるまで出し続ける（最新の1件） -->
@@ -550,7 +560,9 @@
     <dialog id="spinner" class="spinner-backdrop" aria-labelledby="spinner-status" hidden>
       <button id="spinner-trigger" class="spinner" type="button" aria-label="処理の進捗"
               aria-controls="spinner-status" data-spinner-progress></button>
-      <div id="spinner-status" class="spinner-status" role="status">読み込み中</div>
+      <div id="spinner-status" class="spinner-status" role="status">
+        <span id="spinner-label">読み込み中</span><span id="spinner-count" class="spinner-count" hidden></span>
+      </div>
       <button id="cancel-comparison" class="spinner-cancel" type="button" hidden>検索を中止</button>
     </dialog>
 

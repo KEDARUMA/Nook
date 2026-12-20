@@ -27,7 +27,9 @@ def main() -> int:
     parser.add_argument("--ledger", type=Path, required=True, help="ファイル台帳")
     parser.add_argument("--state", type=Path, required=True, help="登録状態DB")
     parser.add_argument("--lock-fd", type=int, required=True, help="引き継いだロックのfd")
-    parser.add_argument("--pending-only", action="store_true", help="同期で変更されたパスだけを登録する")
+    scope = parser.add_mutually_exclusive_group()
+    scope.add_argument("--pending-only", action="store_true", help="同期で変更されたパスだけを登録する")
+    scope.add_argument("--include-unregistered", action="store_true", help="同期時に台帳全体と登録状況を照合する")
     arguments = parser.parse_args()
 
     from file_manager.content_search import indexer
@@ -43,16 +45,18 @@ def main() -> int:
             return
         last_write = now
         job.write_status(status_file, {**job.IDLE_STATUS, "running": True, "progress": dict(progress),
-                                       "pending_only": arguments.pending_only})
+                                       "pending_only": arguments.pending_only,
+                                       "include_unregistered": arguments.include_unregistered})
 
     LOGGER.info("RAG登録開始: pid=%s roots=%s", os.getpid(), arguments.root)
     result, error = None, ""
     try:
         result = indexer.run_index(
             arguments.root, arguments.ledger, arguments.state, server._extract_comic, report,
-            pending_only=arguments.pending_only,
+            pending_only=arguments.pending_only, include_unregistered=arguments.include_unregistered,
         )
-        LOGGER.info("RAG登録完了: %s", result)
+        error = result.get("error", "")
+        LOGGER.info("RAG登録完了: %s", {key: value for key, value in result.items() if key != "errors"})
     except Exception as exception:  # noqa: BLE001  失敗理由を画面へ返すため全例外を受ける
         LOGGER.exception("RAG登録に失敗しました")
         error = server._message(exception)

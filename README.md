@@ -82,9 +82,7 @@ The script registers the dedicated `nook` distribution under `.wsl\nook\` and se
 & .\scripts\start-file-manager.ps1
 ```
 
-Open `http://localhost:8766/` in your browser and choose **Sync** from the toolbar's **⋮** menu. Sync reflects NAS additions, updates, and deletions in the file ledger and automatically makes the corresponding changes to the RAG index. The first sync can take some time. Files become available in content and similarity searches as indexing finishes.
-
-To catch up on missed registrations, choose **RAG registration** from the same menu. It checks the entire ledger against the index.
+Open `http://localhost:8766/` in your browser and choose **Sync** from the toolbar's **⋮** menu. Sync updates the file ledger and the RAG index, including supported files that are already in the ledger and still need indexing. The sync result shows the path and reason for each failed file.
 
 ### 5. Open Nook on a phone or another PC
 
@@ -105,8 +103,7 @@ The script sets up port forwarding and a firewall rule for the local subnet. The
 | Menu item | Action |
 | --- | --- |
 | Copy current URL | Copies the URL of the open folder, search result, or group of similar files. Open it on any device that can reach the same Nook server. |
-| Sync | Updates the file ledger and search index to reflect NAS changes. |
-| RAG registration | Checks the entire ledger and indexes files missing from content or similarity search. |
+| Sync | Reflects NAS changes in the ledger and search index and indexes supported files that are still missing. |
 | Repair | Repairs selected videos in bulk, or eligible videos under the current folder. |
 | Split videos longer than 10 minutes | Splits eligible long videos at scene boundaries. |
 | Event trimmer | Removes a specified time range from videos that match a reference, with time measured from the start of each video. It overwrites the original files and updates the search index. |
@@ -190,6 +187,17 @@ Run a search with no keywords or references to list every file under the target 
 | Edit tags, rename, copy, move, delete, details | Organizes the open image or comic or shows its details. |
 
 ## Operations and development
+
+### Use a separate NAS folder for a local demo
+
+Set up `output/demo/.env` using the keys in [.env.example](.env.example). Set `SHARE_DEVICES` to the demo SMB folder and `SHARE_MOUNTS`, `SEARCH_ROOTS`, and `EXPLORER_ROOTS` to its mount point.
+
+```powershell
+& .\scripts\recreate.ps1 -Mode Demo
+& .\scripts\start-file-manager.ps1 -Mode Demo
+```
+
+Open `http://localhost:18766/` and run **Sync** on first use. The demo stores its catalog and search data in the dedicated `nook-demo` WSL distribution. Before switching, let active jobs finish, stop the launcher with Ctrl+C, and stop the corresponding distribution with `wsl.exe --terminate nook-demo` or `wsl.exe --terminate nook`. Omit `-Mode Demo` to start the regular instance.
 
 ### Storage and source layout
 
