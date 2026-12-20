@@ -1,0 +1,39 @@
+body {
+  margin: 0;
+  background: #171717;
+  color: #222;
+  font: 1rem system-ui, sans-serif;
+  overflow: hidden;
+}
+
+#book-content {
+  display: grid;
+  grid-template-columns: var(--book-page-width, 1fr);
+  height: 100dvh;
+}
+
+#book-content.book-spread {
+  grid-template-columns: repeat(2, var(--book-page-width, minmax(0, 1fr)));
+  column-gap: var(--book-page-gap, 0px);
+}
+
+foliate-view {
+  display: block;
+  width: 100%;
+  height: 100%;
+  min-width: 0;
+  min-height: 0;
+  background: #faf8f4;
+}
+
+#book-content:not(.book-spread) .book-facing {
+  display: none;
+}
+
+.book-facing {
+  visibility: hidden;
+}
+
+.book-facing.book-facing-visible {
+  visibility: visible;
+}

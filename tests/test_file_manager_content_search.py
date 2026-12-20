@@ -182,6 +182,80 @@ class ExplorerRagTests(unittest.TestCase):
         """台帳を実ファイルに合わせる。"""
         ledger.update_ledger(self.connection, self.roots, probe=lambda path: {}, progress=lambda text: None, full=True)
 
+    def test_epub_points_follow_reading_order(self):
+        """EPUBの検索ポイントに本文と、表示順に基づく章番号が入る。"""
+        from zipfile import ZipFile
+
+        book = self.share_a / "book.epub"
+        with ZipFile(book, "w") as archive:
+            archive.writestr(
+                "META-INF/container.xml",
+                '<container><rootfiles><rootfile full-path="OPS/book.opf"/></rootfiles></container>',
+            )
+            archive.writestr("OPS/book.opf", """
+                <package><manifest>
+                  <item id="a" href="a.xhtml" media-type="application/xhtml+xml"/>
+                  <item id="b" href="b.xhtml" media-type="application/xhtml+xml"/>
+                </manifest><spine><itemref idref="b"/><itemref idref="a"/></spine></package>
+            """)
+            archive.writestr("OPS/a.xhtml", "<html><head><title>hidden</title></head><body><p>後の章</p></body></html>")
+            archive.writestr("OPS/b.xhtml", "<html><body><h1>先の章</h1></body></html>")
+
+        points = rag_indexer.build_points(book, "ebook", "book", FakeEmbedder(), explorer._extract_comic)
+        self.assertEqual(
+            [(point.payload["type"], point.payload["chapter"], point.payload["text"]) for point in points],
+            [("ebook_chapter", 0, "先の章"), ("ebook_chapter", 1, "後の章")],
+        )
+
+    def test_epub_literal_search_overrides_the_semantic_chapter(self):
+        """作品名と目次の章名を表示し、ベクトル検索の別の章より本文一致を優先する。"""
+        from zipfile import ZipFile
+
+        book = self.share_a / "0001.epub"
+        photo = self.share_a / "旅行" / "海" / "beach.jpg"
+        with ZipFile(book, "w") as archive:
+            archive.writestr("META-INF/container.xml", '<container><rootfile full-path="OPS/book.opf"/></container>')
+            archive.writestr("OPS/book.opf", """
+                <package><metadata><title>銀河鉄道の夜</title></metadata><manifest>
+                  <item id="a" href="a.xhtml" media-type="application/xhtml+xml"/>
+                  <item id="b" href="b.xhtml" media-type="application/xhtml+xml"/>
+                  <item id="nav" href="nav.xhtml" properties="nav" media-type="application/xhtml+xml"/>
+                </manifest><spine><itemref idref="a"/><itemref idref="b"/></spine></package>
+            """)
+            archive.writestr("OPS/a.xhtml", '<p><ruby>急<rt>いそ</rt></ruby>いでそのままやめました。</p>')
+            archive.writestr("OPS/b.xhtml", "<p>意味検索ではこちらの章が返る</p>")
+            archive.writestr("OPS/nav.xhtml", """
+                <html xmlns:epub="http://www.idpf.org/2007/ops">
+                  <nav epub:type="toc"><a href="a.xhtml#first">一、午后の授業</a></nav>
+                </html>
+            """)
+        self.update_ledger()
+
+        def result(path, hit, score):
+            """登録済みベクトルから返る結果を用意する。"""
+            stat = path.stat()
+            return {"path": str(path), "size": stat.st_size, "mtime_ns": stat.st_mtime_ns, "hit": hit, "score": score}
+
+        ranked = [
+            result(photo, {"type": "image"}, 0.9),
+            result(book, {"type": "ebook_chapter", "chapter": 1, "text": "意味検索ではこちらの章が返る"}, 0.7),
+        ]
+        with patch.object(rag_search, "search_text", return_value=ranked):
+            entries = explorer.search_contents(
+                self.roots, self.connection, "急いでそのままやめました", "0", {}, self.state_path
+            )["entries"]
+        self.assertEqual([entry["name"] for entry in entries], ["0001.epub", "beach.jpg"])
+        hit = entries[0]["hit"]
+        self.assertTrue(hit["exact"])
+        self.assertEqual((hit["title"], hit["chapter"], hit["chapter_title"]), ("銀河鉄道の夜", 0, "一、午后の授業"))
+        self.assertIn("急いでそのままやめました", hit["text"])
+        with patch.object(rag_search, "search_text") as semantic_search:
+            exact = explorer.search_contents(
+                self.roots, self.connection, "急いでそのままやめました", "0", {}, self.state_path, exact_epub_only=True
+            )["entries"]
+        semantic_search.assert_not_called()
+        self.assertEqual(exact, entries[:1])
+
     def test_reference_search_combines_key_and_upload_with_scope_and_keyword(self):
         """カギ・アップロードの最高点を使い、範囲・検索語・しきい値に従う。"""
         files = [

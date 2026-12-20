@@ -22,7 +22,8 @@
   height: 44px;
   padding: 0;
   border: none;
-  background: transparent;
+  border-radius: 50%;
+  background: var(--overlay-button-bg);
   color: #fff;
   filter: drop-shadow(0 0 3px rgba(0, 0, 0, 0.6));
 }
@@ -31,6 +32,14 @@
   width: 26px;
   height: 26px;
   fill: currentColor;
+}
+
+.comic-page-nav[hidden] {
+  display: none;
+}
+
+.comic-page-prev .overlay-icon {
+  transform: rotate(180deg);
 }
 
 .overlay-nav-prev {

@@ -20,7 +20,7 @@ MAX_QUERY_VECTORS = 24
 # 定数: 登録済みベクトルを読み出す上限。
 MAX_STORED_VECTORS = 2000
 # 定数: 結果に残すペイロード項目（ヒット位置の表示と、その位置から開くため）。
-HIT_FIELDS = ("type", "time", "scene_start", "scene_end", "page", "page_count", "member", "chunk_index", "text")
+HIT_FIELDS = ("type", "time", "scene_start", "scene_end", "page", "page_count", "member", "chunk_index", "chapter", "text")
 
 
 def _ignore_progress(stage: str, done: int, total: int) -> None:
@@ -116,6 +116,7 @@ def _search_vectors(
 def search_text(
     query: str, scope_keys: list[str], state_path: Path,
     *, report_progress: Callable[[str, int, int], None] = _ignore_progress,
+    allow_path: Callable[[str], bool] | None = None,
 ) -> list[dict]:
     """文章で内容を検索する。"""
     report_progress("model", 0, 0)
@@ -124,12 +125,13 @@ def search_text(
     embedder = get_embedder()
     report_progress("embedding", 0, 0)
     vectors = list(embedder.embed_texts([query]))
-    return _search_vectors(vectors, scope_keys, state_path, report_progress=report_progress)
+    return _search_vectors(vectors, scope_keys, state_path, report_progress=report_progress, allow_path=allow_path)
 
 
 def search_similar(
     real_path: Path, scope_keys: list[str], state_path: Path, extract_pages: ExtractPages,
     *, report_progress: Callable[[str, int, int], None] = _ignore_progress,
+    allow_path: Callable[[str], bool] | None = None,
 ) -> list[dict]:
     """ファイルに似た内容を検索する。登録済みなら登録済みのベクトル、未登録ならその場で計算したベクトルを使う。"""
     report_progress("vectors", 0, 0)
@@ -140,7 +142,8 @@ def search_similar(
     content_id = content_id_of(real_path)
     with closing(store.open_client()) as client:
         vectors = _reference_vectors(client, real_path, content_id, extract_pages, report_progress=report_progress)
-    return _search_vectors(vectors, scope_keys, state_path, exclude=content_id, report_progress=report_progress)
+    return _search_vectors(vectors, scope_keys, state_path, exclude=content_id, report_progress=report_progress,
+                           allow_path=allow_path)
 
 
 def _reference_vectors(

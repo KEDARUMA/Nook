@@ -4,6 +4,7 @@
 """
 
 import argparse
+import errno
 import gzip
 import hashlib
 import json
@@ -26,7 +27,7 @@ import uuid
 import zipfile
 from datetime import datetime
 from collections.abc import Callable
-from contextlib import closing, contextmanager
+from contextlib import closing, contextmanager, nullcontext
 from dataclasses import dataclass
 from datetime import datetime, timezone
 from email import policy
@@ -64,8 +65,9 @@ LEDGER_TABLES = ("files", "videos", "scenes", "dirs")
 LEDGER_KIND_BY_SUFFIX = {
     **{suffix: "video" for suffix in (".mp4", ".mov", ".mkv", ".avi", ".webm")},
     **{suffix: "image" for suffix in (".jpg", ".jpeg", ".png", ".gif", ".webp", ".bmp")},
-    **{suffix: "archive" for suffix in (".zip", ".rar")},
+    **{suffix: "archive" for suffix in (".zip", ".rar", ".cbz", ".cbr")},
     ".pdf": "pdf",
+    **{suffix: "ebook" for suffix in (".epub", ".azw3", ".mobi")},
     ".txt": "text",
 }
 # 定数: 台帳のパス区切り（update-ledger.pyと同じくOSの区切り）の次の文字。範囲検索の上限に使う。
@@ -96,6 +98,9 @@ STATIC_FILES = {
     "/nook-app-icon-512.png": ("nook-app-icon-512.png", "image/png"),
     "/manifest.webmanifest": ("manifest.webmanifest", "application/manifest+json; charset=utf-8"),
     "/vendor/anvaka-panzoom.min.js": ("vendor/anvaka-panzoom.min.js", "text/javascript; charset=utf-8"),
+    "/ebook-reader.css": ("ebook-reader.css", "text/css; charset=utf-8"),
+    "/ebook-reader.js": ("ebook-reader.js", "text/javascript; charset=utf-8"),
+    "/vendor/foliate.min.js": ("vendor/foliate.min.js", "text/javascript; charset=utf-8"),
 }
 
 # 定数: 言語設定のCookie名と、翻訳ファイルを配信できる言語。
@@ -155,7 +160,11 @@ THUMB_MAX_SIDE = 160
 THUMB_VIDEO_SUFFIXES = {".mp4", ".mov", ".mkv", ".avi", ".webm"}
 THUMB_IMAGE_SUFFIXES = {".jpg", ".jpeg", ".png", ".gif", ".webp", ".bmp"}
 # 定数: 中の最初の画像をサムネイルにする書庫の拡張子。
-THUMB_ARCHIVE_SUFFIXES = {".zip", ".rar", ".7z"}
+THUMB_ARCHIVE_SUFFIXES = {".zip", ".rar", ".7z", ".cbz", ".cbr"}
+# 定数: 先頭ページや表紙をサムネイルにする文書形式。
+THUMB_EBOOK_SUFFIXES = {".epub", ".azw3", ".mobi"}
+THUMB_DOCUMENT_SUFFIXES = THUMB_EBOOK_SUFFIXES | {".pdf"}
+THUMB_FILE_SUFFIXES = THUMB_VIDEO_SUFFIXES | THUMB_IMAGE_SUFFIXES | THUMB_ARCHIVE_SUFFIXES | THUMB_DOCUMENT_SUFFIXES
 # 定数: 書庫から取り出す画像の大きさの上限（バイト）。
 THUMB_ARCHIVE_MEMBER_LIMIT = 64 * 1024 * 1024
 # 定数: 分割RARの名前（part1.rarなど、扱わない）。
@@ -193,7 +202,10 @@ THUMB_FOLDER_SHADOW_OFFSET = 2
 THUMB_FOLDER_SHADOW_OPACITY = 0.45
 
 # 定数: コミックビュワーで開く書庫の拡張子。
-COMIC_ARCHIVE_SUFFIXES = {".zip", ".rar", ".7z"}
+COMIC_ARCHIVE_SUFFIXES = THUMB_ARCHIVE_SUFFIXES
+# 定数: ZIPとして直接読める書庫と、ページ拡大時のPDF画像の最大辺。
+ZIP_COMIC_SUFFIXES = {".zip", ".cbz"}
+PDF_VIEW_MAX_SIDE = 3200
 # 定数: 書庫を全展開しておく一時フォルダー（既定）。
 DEFAULT_COMIC_CACHE_PATH = Path(tempfile.gettempdir()) / "explorer-comics"
 # 定数: 展開を残しておく冊数（古いものから消す）。
@@ -356,6 +368,58 @@ def ledger_key(roots: list[Path], virtual_path: str) -> str:
     return str(Path(roots[root_index]).joinpath(*parts[1:]))
 
 
+def _trash_keys(connection: sqlite3.Connection) -> set[str]:
+    """削除マークを読み出す。旧台帳ではゴミ箱は空。"""
+    if not connection.execute("SELECT 1 FROM sqlite_master WHERE name = 'trash'").fetchone():
+        return set()
+    return {row[0] for row in connection.execute("SELECT path FROM main.trash")}
+
+
+def _in_trash(path: str, keys: set[str]) -> bool:
+    """マークした項目と、マークしたフォルダーの配下を区別なく隠す。"""
+    while keys and path:
+        if path in keys:
+            return True
+        parent = os.path.dirname(path)
+        if parent == path:
+            break
+        path = parent
+    return False
+
+
+def open_visible_ledger(ledger_path: Path, *, previewing: str = "") -> sqlite3.Connection:
+    """表示・検索にだけ可視行のビューを使い、台帳の同期や登録は元の行を扱う。"""
+    connection = open_ledger(ledger_path)
+    try:
+        keys = _trash_keys(connection)
+        if previewing:
+            keys = {key for key in keys if previewing != key and not previewing.startswith(key + os.sep)}
+        if keys:
+            connection.create_function("nook_visible", 1, lambda path: not _in_trash(path, keys), deterministic=True)
+            for table in ("files", "dirs"):
+                connection.execute(f"CREATE TEMP VIEW {table} AS SELECT * FROM main.{table} WHERE nook_visible(path)")
+        return connection
+    except (OSError, sqlite3.Error):
+        connection.close()
+        raise
+
+
+def _require_visible(roots: list[Path], connection: sqlite3.Connection, path: str) -> None:
+    """ゴミ箱にある項目を通常の操作や検索の見本として扱わない。"""
+    if path and _in_trash(ledger_key(roots, path), _trash_keys(connection)):
+        raise ExplorerError("項目はゴミ箱にあります", 404)
+
+
+def _require_trash_preview(roots: list[Path], connection: sqlite3.Connection, path: str, identity: str) -> str:
+    """一覧のマークIDと同じゴミ箱の項目だけを読み取り表示できるようにする。"""
+    key = ledger_key(roots, path)
+    if connection.execute("SELECT 1 FROM sqlite_master WHERE name = 'trash'").fetchone() and connection.execute(
+        "SELECT 1 FROM trash WHERE id = ? AND path = ? AND virtual_path = ?", (identity, key, path),
+    ).fetchone():
+        return key
+    raise ExplorerError("ゴミ箱の項目が見つかりません", 404)
+
+
 def _under_condition() -> str:
     """指定パス自身とその配下に絞るSQL条件（主キーの範囲検索になる）。"""
     # 区切り文字の次の文字を上限にすると、「key＋区切り」で始まるパスだけが範囲に入る。
@@ -368,7 +432,7 @@ def _under_params(key: str) -> tuple[str, str, str]:
 
 
 def _kind_label(name: str, is_dir: bool) -> str:
-    """「種類」列の表示名（拡張子の大文字、フォルダーは「フォルダー」）を返す。"""
+    """「拡張子」列の表示名（拡張子の大文字、フォルダーは「フォルダー」）を返す。"""
     if is_dir:
         return "フォルダー"
     suffix = Path(name).suffix.lstrip(".").upper()
@@ -568,7 +632,11 @@ def thumb_paths(entry: Path) -> list[Path]:
     フォルダーのグリッド用（PNG）と、以前のJPEG形式の残りも含める。並び順は項目によらず同じ。
     """
     paths = [thumb_path(entry, variant) for variant in ("", *THUMB_GRID_VARIANTS)]
-    return paths + [thumb_path(entry, variant, "png") for variant in THUMB_GRID_VARIANTS]
+    page_grids = [thumb_path(entry, f"{variant}-pages") for variant in THUMB_GRID_VARIANTS]
+    return (
+        paths + [thumb_path(entry, variant, "png") for variant in THUMB_GRID_VARIANTS]
+        + [thumb_path(entry, variant, "svg") for variant in ("", *THUMB_GRID_VARIANTS)]
+    ) + page_grids
 
 
 def _thumb_is_fresh(thumb: Path, source_stat: os.stat_result) -> bool:
@@ -625,6 +693,58 @@ def _write_thumb(source: Path, output: Path, duration: float) -> None:
             image.convert("RGB").save(output, "JPEG", quality=80)
     except Exception as error:  # 壊れた画像・巨大画像などPILの例外をまとめて扱う
         raise ExplorerError(f"画像のサムネイルを作れません: {error}", 500) from error
+
+
+def _write_document_thumb(source: Path, output: Path, side: int, columns: int = 1) -> str:
+    """PDFの先頭ページか電子書籍の表紙を描画する。表紙のない本は冒頭の文字を使う。"""
+    from html import escape
+    from textwrap import wrap
+    from PIL import Image
+
+    suffix = source.suffix.casefold()
+    if suffix == ".pdf":
+        from rag.pdf import PDF_RENDER_LOCK, open_pdf, pdf_page_jpeg
+
+        with open_pdf(source) as document:
+            with PDF_RENDER_LOCK:
+                total = len(document)
+            if not total:
+                raise ExplorerError("PDFにページがありません", 404)
+            if columns == 1:
+                output.write_bytes(pdf_page_jpeg(document, 0, side))
+            else:
+                pages = []
+                for index in _spread_indexes(total, columns * columns):
+                    data = pdf_page_jpeg(document, index, side // columns)
+                    with Image.open(io.BytesIO(data)) as page:
+                        pages.append(page.copy())
+                _tile_images(pages, columns, side).save(output, "JPEG", quality=THUMB_GRID_QUALITY)
+        return "jpg"
+    from rag.ebook import epub_preview, mobi_preview
+
+    cover, title, excerpt = (epub_preview if suffix == ".epub" else mobi_preview)(source)
+    if cover:
+        with Image.open(io.BytesIO(cover)) as image:
+            image.thumbnail((side, side))
+            image.convert("RGB").save(output, "JPEG", quality=THUMB_GRID_QUALITY)
+        return "jpg"
+    headings = wrap(" ".join(title.split()), width=11)[:3]
+    lines = wrap(" ".join(excerpt.split()), width=14)[:7]
+    heading_rows = "".join(
+        f'<text x="14" y="{29 + index * 16}" font-size="12" font-weight="bold">{escape(line)}</text>'
+        for index, line in enumerate(headings)
+    )
+    body_rows = "".join(
+        f'<text x="14" y="{91 + index * 14}" font-size="9">{escape(line)}</text>'
+        for index, line in enumerate(lines)
+    )
+    output.write_text(
+        '<svg xmlns="http://www.w3.org/2000/svg" width="160" height="210" viewBox="0 0 160 210">'
+        '<rect width="160" height="210" fill="#f5eedc"/><path d="M14 76H146" stroke="#b2a28b"/>'
+        f'<g font-family="serif" fill="#272018">{heading_rows}{body_rows}</g></svg>',
+        encoding="utf-8",
+    )
+    return "svg"
 
 
 def _video_frame(source: Path, position: float, side: int):
@@ -803,7 +923,7 @@ def ensure_folder_thumb(
         top = front_top + gap + (index // columns) * (cell_height + gap)
         picture = None
         suffix = Path(child["name"]).suffix.casefold()
-        if not child["is_dir"] and suffix in THUMB_VIDEO_SUFFIXES | THUMB_IMAGE_SUFFIXES | THUMB_ARCHIVE_SUFFIXES:
+        if not child["is_dir"] and suffix in THUMB_FILE_SUFFIXES:
             try:
                 # 子の通常サムネイルは子ごとに作る（セマフォは子の作成の中で取る）。
                 with Image.open(ensure_thumb(roots, child["path"], connection)) as opened:
@@ -868,7 +988,7 @@ def archive_first_image(source: Path) -> bytes:
 
 def archive_images(source: Path, count: int) -> list[bytes]:
     """ZIP・RAR・7zの中を名前順に並べた画像から等間隔にcount枚を、ディスクへ展開せずに読み出す。"""
-    if source.suffix.casefold() == ".zip":
+    if source.suffix.casefold() in ZIP_COMIC_SUFFIXES:
         with zipfile.ZipFile(source) as archive:
             members = sorted(
                 (
@@ -921,19 +1041,24 @@ def ensure_thumb(
         return ensure_folder_thumb(roots, virtual_path, connection, variant)
     suffix = source.suffix.casefold()
     if (
-        suffix not in THUMB_VIDEO_SUFFIXES | THUMB_IMAGE_SUFFIXES | THUMB_ARCHIVE_SUFFIXES
+        suffix not in THUMB_FILE_SUFFIXES
         or not source.is_file()
     ):
         raise ExplorerError("サムネイルを作れない項目です", 404)
     entry, _, _ = resolve_entry(roots, virtual_path)
-    thumb = thumb_path(entry, variant)
+    # PDFのグリッドは、以前の表紙1枚のキャッシュと別名で保存する。
+    cache_variant = f"{variant}-pages" if suffix == ".pdf" and variant else variant
+    thumb = thumb_path(entry, cache_variant)
     source_stat = source.stat()
-    if _thumb_is_fresh(thumb, source_stat):
-        return thumb
+    candidates = (thumb, thumb_path(entry, variant, "svg")) if suffix in THUMB_EBOOK_SUFFIXES else (thumb,)
+    for cached in candidates:
+        if _thumb_is_fresh(cached, source_stat):
+            return cached
     with THUMB_SEMAPHORE:
         # 待っている間に他の要求が作った場合はそれを使う。
-        if _thumb_is_fresh(thumb, source_stat):
-            return thumb
+        for cached in candidates:
+            if _thumb_is_fresh(cached, source_stat):
+                return cached
         duration = (
             _video_duration(connection, ledger_key(roots, virtual_path), source)
             if suffix in THUMB_VIDEO_SUFFIXES else 0.0
@@ -941,13 +1066,17 @@ def ensure_thumb(
         thumb.parent.mkdir(exist_ok=True)
         temporary = thumb.with_name(f"{thumb.name}.{uuid.uuid4().hex}.tmp.jpg")
         try:
-            if variant:
+            if suffix in THUMB_DOCUMENT_SUFFIXES:
+                columns, side = THUMB_GRID_VARIANTS.get(variant, (1, THUMB_MAX_SIDE))
+                extension = _write_document_thumb(source, temporary, side, columns)
+                thumb = thumb_path(entry, cache_variant, extension)
+            elif variant:
                 _write_grid_thumb(source, temporary, duration, variant)
             else:
                 _write_thumb(source, temporary, duration)
             temporary.replace(thumb)
         except (
-            OSError, ValueError, RuntimeError, NotImplementedError,
+            OSError, ValueError, RuntimeError, NotImplementedError, SyntaxError,
             zipfile.BadZipFile, subprocess.TimeoutExpired,
         ) as error:
             # 壊れた書庫・未対応の圧縮形式・暗号化なども含めて、サムネイルなしとして返す。
@@ -993,7 +1122,7 @@ def _extract_comic(source: Path, output: Path) -> list[str]:
     """書庫の画像を名前の自然順に連番（0000.jpgなど）で展開し、ページ一覧を書いて返す。"""
     output.mkdir(parents=True)
     pages: list[str] = []
-    if source.suffix.casefold() == ".zip":
+    if source.suffix.casefold() in ZIP_COMIC_SUFFIXES:
         with zipfile.ZipFile(source) as archive:
             members = sorted(
                 (
@@ -1130,6 +1259,50 @@ def comic_screen_page(
         finally:
             temporary.unlink(missing_ok=True)
     return output
+
+
+def pdf_comic_info(source: Path) -> int:
+    """PDFを展開せず、ページ数を返す。"""
+    from rag.pdf import PDF_RENDER_LOCK, open_pdf
+
+    if not source.is_file():
+        raise ExplorerError("PDFが見つかりません", 404)
+    try:
+        with open_pdf(source) as document, PDF_RENDER_LOCK:
+            count = len(document)
+    except ValueError as error:
+        raise ExplorerError(str(error), 422) from error
+    if not count:
+        raise ExplorerError("PDFにページがありません", 422)
+    return count
+
+
+def pdf_comic_page(source: Path, page: int, size: str, cache_dir: Path) -> bytes:
+    """PDFの指定ページだけを描画し、原本の更新とサイズごとにキャッシュする。"""
+    from rag.pdf import PDF_RENDER_LOCK, open_pdf, pdf_page_jpeg
+
+    if not source.is_file():
+        raise ExplorerError("PDFが見つかりません", 404)
+    max_side = {"screen": COMIC_SCREEN_MAX_SIDE, "thumb": COMIC_THUMB_MAX_SIDE}.get(size, PDF_VIEW_MAX_SIDE)
+    directory = cache_dir / comic_cache_key(source, source.stat())
+    target = directory / f"pdf-{page}-{max_side}.jpg"
+    with COMIC_LOCK:
+        if target.is_file():
+            os.utime(directory)
+            return target.read_bytes()
+    try:
+        with open_pdf(source) as document, PDF_RENDER_LOCK:
+            if not 0 <= page < len(document):
+                raise ExplorerError("ページがありません", 404)
+            body = pdf_page_jpeg(document, page, max_side)
+    except ValueError as error:
+        raise ExplorerError(str(error), 422) from error
+    with COMIC_LOCK:
+        directory.mkdir(parents=True, exist_ok=True)
+        target.write_bytes(body)
+        os.utime(directory)
+        _evict_comics(cache_dir, COMIC_CACHE_KEEP)
+    return body
 
 
 def list_sibling_images(
@@ -1366,6 +1539,8 @@ def paste_entries(
     destination_dir = resolve_target(roots, destination)
     if not destination_dir.is_dir():
         raise ExplorerError("宛先フォルダーが見つかりません", 404)
+    _require_visible(roots, connection, destination)
+    trashed = _trash_keys(connection)
     results = []
     for virtual_path in sources:
         try:
@@ -1380,11 +1555,18 @@ def paste_entries(
             target = destination_dir / name
             source_key = ledger_key(roots, virtual_path)
             target_key = ledger_key(roots, f"{destination}/{name}")
+            if _in_trash(source_key, trashed):
+                raise ExplorerError("項目はゴミ箱にあります", 404)
+
+            def ignore_trash(directory: str, names: list[str]) -> list[str]:
+                """フォルダーを複製するとき、ゴミ箱の項目が複製先で復活しないようにする。"""
+                parent = Path(source_key) / Path(directory).relative_to(source)
+                return [name for name in names if _in_trash(str(parent / name), trashed)]
             try:
                 if source.is_dir() and not source.is_symlink():
-                    shutil.copytree(source, target, symlinks=True)
+                    _copy_tree_lenient(str(source), str(target), ignore=ignore_trash if trashed else None)
                 else:
-                    shutil.copy2(source, target, follow_symlinks=False)
+                    _copy_file_lenient(str(source), str(target), follow_symlinks=False)
             except (OSError, shutil.Error):
                 # 途中まで複製された場合も、できた分は台帳へ登録して実ファイルと一致させる。
                 if target.exists() or target.is_symlink():
@@ -1430,16 +1612,20 @@ def _copy_file_lenient(src: str, dst: str, *, follow_symlinks: bool = True) -> s
     return dst
 
 
-def _copy_tree_lenient(src: str, dst: str) -> None:
+def _copy_tree_lenient(src: str, dst: str, *, ignore: Callable[[str, list[str]], list[str]] | None = None) -> None:
     """フォルダーを丸ごとコピーする。日時・属性の失敗は無視し、中身のコピー失敗だけを例外にする。"""
     os.mkdir(dst)
     with os.scandir(src) as entries:
-        for entry in entries:
+        children = list(entries)
+        ignored = set(ignore(src, [entry.name for entry in children])) if ignore else set()
+        for entry in children:
+            if entry.name in ignored:
+                continue
             target = os.path.join(dst, entry.name)
             if entry.is_symlink():
                 os.symlink(os.readlink(entry.path), target)
             elif entry.is_dir():
-                _copy_tree_lenient(entry.path, target)
+                _copy_tree_lenient(entry.path, target, ignore=ignore)
             else:
                 _copy_file_lenient(entry.path, target)
     try:
@@ -1470,6 +1656,38 @@ def _move_path(source: Path, target: Path) -> None:
         shutil.rmtree(source)
 
 
+def _restore_move_path(source: Path, target: Path) -> None:
+    """元の名前を確保してから移動を戻し、すでにできた別の項目には触れない。"""
+    is_dir = source.is_dir() and not source.is_symlink()
+    if _same_device(source, target.parent):
+        if is_dir:
+            target.mkdir()
+        else:
+            target.touch(exist_ok=False)
+        try:
+            os.rename(source, target)
+        except OSError:
+            if is_dir:
+                target.rmdir()
+            else:
+                target.unlink()
+            raise
+    elif is_dir:
+        _copy_tree_lenient(str(source), str(target))
+        shutil.rmtree(source)
+    elif source.is_symlink():
+        target.symlink_to(os.readlink(source))
+        source.unlink()
+    else:
+        with source.open("rb") as reader, target.open("xb") as output:
+            shutil.copyfileobj(reader, output, CHUNK_SIZE)
+        try:
+            shutil.copystat(source, target)
+        except OSError:
+            pass
+        source.unlink()
+
+
 def move_entries(
     roots: list[Path],
     connection: sqlite3.Connection,
@@ -1477,7 +1695,7 @@ def move_entries(
     destination: str,
     stars_path: Path | None = None,
     rag_state_path: Path | None = None,
-    *, report_progress: Callable[[int], None] | None = None,
+    *, report_progress: Callable[[int], None] | None = None, exact_name: str | None = None,
 ) -> list[dict]:
     """項目を宛先フォルダーへ移動して台帳・★・サムネイル（とRAGの登録状態）も引き継ぎ、1件ごとの結果を返す。
 
@@ -1488,6 +1706,7 @@ def move_entries(
     destination_dir = resolve_target(roots, destination)
     if not destination_dir.is_dir():
         raise ExplorerError("宛先フォルダーが見つかりません", 404)
+    _require_visible(roots, connection, destination)
     results = []
     for virtual_path in sources:
         try:
@@ -1501,13 +1720,24 @@ def move_entries(
             is_file = source.is_symlink() or not source.is_dir()
             if not is_file and _is_within(destination_dir, source.resolve()):
                 raise ExplorerError("フォルダーを自分自身の中へは移動できません")
-            name = available_name(destination_dir, source.name)
+            if exact_name is None:
+                name = available_name(destination_dir, source.name)
+            else:
+                _check_new_name(exact_name)
+                name = exact_name
             target = destination_dir / name
+            if exact_name is not None and os.path.lexists(target):
+                raise ExplorerError("元の場所に同じ名前の項目があります", 409)
             new_virtual = f"{destination}/{name}"
             source_key = ledger_key(roots, virtual_path)
             target_key = ledger_key(roots, new_virtual)
+            _require_visible(roots, connection, virtual_path)
+            marked = _marks_to_relocate(connection, source, source_key)
             try:
-                _move_path(source, target)
+                if exact_name is None:
+                    _move_path(source, target)
+                else:
+                    _restore_move_path(source, target)
             except (OSError, shutil.Error):
                 # 途中で失敗した場合も、できた分・消えた分を台帳へ反映して実ファイルと一致させる。
                 if target.exists() or target.is_symlink():
@@ -1523,6 +1753,7 @@ def move_entries(
                 rag_follow(rag_state_path, follow_partial)
                 raise
             ledger_rename(connection, source_key, target_key)
+            _relocate_marks(connection, marked, target, target_key, new_virtual)
             connection.commit()
             rag_follow(rag_state_path, lambda rag: rag_state.rename_prefix(rag, source_key, target_key))
             # 親の.thumbにある自分のサムネイル（フォルダーはグリッド用）も移す。
@@ -1586,6 +1817,523 @@ def _resolve_folder(roots: list[Path], virtual_path: str) -> Path:
     if not _is_within(folder, root_real) or not folder.is_dir():
         raise ExplorerError("フォルダーが見つかりません", 404)
     return folder
+
+
+def _drop_receipts(connection: sqlite3.Connection) -> None:
+    """外部ドロップで作成したファイルと、その時点の状態を台帳に保持する。"""
+    connection.execute(
+        "CREATE TABLE IF NOT EXISTS drop_receipts ("
+        "path TEXT PRIMARY KEY, batch TEXT NOT NULL, virtual_path TEXT NOT NULL, stamp TEXT NOT NULL)"
+    )
+    connection.execute("CREATE INDEX IF NOT EXISTS drop_receipts_batch ON drop_receipts(batch)")
+
+
+def _drop_batch(value: str) -> str:
+    """ブラウザーが発行した外部ドロップ識別子を検証する。"""
+    if not isinstance(value, str) or not re.fullmatch(r"[0-9a-f]{32}", value):
+        raise ExplorerError("追加操作のIDが不正です")
+    return value
+
+
+def _drop_stamp(info: os.stat_result) -> str:
+    """コピーの公開後にファイルが入れ替わったり編集されたりしていないか確認する印。"""
+    return json.dumps((info.st_dev, info.st_ino, info.st_size, info.st_mtime_ns, info.st_ctime_ns))
+
+
+# 状態: 外部ドロップの公開と取り消しで、同じ名前を同時に操作しないためのロック。
+_DROP_FILES_LOCK = threading.Lock()
+
+
+def _publish_dropped_file(temporary: Path, folder: Path, name: str) -> Path:
+    """受信済みファイルを空き名で公開する。ハードリンク不可の共有では排他的にコピーする。"""
+    while True:
+        target = folder / available_name(folder, name)
+        try:
+            try:
+                os.link(temporary, target)
+            except OSError as error:
+                if error.errno not in {errno.EPERM, errno.EOPNOTSUPP, errno.ENOSYS, errno.EXDEV, errno.EMLINK}:
+                    raise
+                with temporary.open("rb") as source, target.open("xb") as output:
+                    try:
+                        shutil.copyfileobj(source, output, CHUNK_SIZE)
+                        output.flush()
+                    except OSError:
+                        target.unlink(missing_ok=True)
+                        raise
+            return target
+        except FileExistsError:
+            continue
+
+
+def save_dropped_file(
+    roots: list[Path], ledger_path: Path, destination: str, name: str, batch: str, stream, length: int,
+    *, track_rag: bool,
+) -> dict:
+    """ドロップした1ファイルを受信し、完了したら台帳と取り消し記録を一緒に確定する。"""
+    batch = _drop_batch(batch)
+    checked_name = _check_new_name(name)
+    if len(name) > 255 or any(ord(char) < 32 for char in name) or checked_name.casefold() == THUMB_DIR_NAME:
+        raise ExplorerError("使用できない名前です")
+    if length < 0:
+        raise ExplorerError("ファイルサイズが不正です")
+    if THUMB_DIR_NAME in split_virtual_path(destination):
+        raise ExplorerError("このフォルダーには追加できません", 403)
+    folder = _resolve_folder(roots, destination)
+    staging = folder / THUMB_DIR_NAME
+    staging.mkdir(exist_ok=True)
+    if staging.is_symlink():
+        raise ExplorerError("追加用の一時ファイルを作れません", 403)
+    temporary = staging / f".drop-{uuid.uuid4().hex}.tmp"
+    try:
+        with temporary.open("xb") as output:
+            while length:
+                chunk = stream.read(min(length, CHUNK_SIZE))
+                if not chunk:
+                    raise ExplorerError("ファイルの受信が途中で終わりました")
+                output.write(chunk)
+                length -= len(chunk)
+        kind = file_ledger.file_kind(Path(name))
+        video = None
+        if kind == "video":
+            try:
+                video = file_ledger.probe_video(temporary)
+            except (OSError, ValueError) as error:
+                video = {"error": _message(error)}
+        with _DROP_FILES_LOCK, closing(open_ledger(ledger_path)) as connection:
+            _require_visible(roots, connection, destination)
+            _drop_receipts(connection)
+            if track_rag:
+                file_ledger.track_rag_changes(connection)
+            target = _publish_dropped_file(temporary, folder, name)
+            try:
+                temporary.unlink()
+                info = target.lstat()
+                virtual = f"{destination}/{target.name}"
+                key = ledger_key(roots, virtual)
+                now = datetime.now(timezone.utc).isoformat(timespec="seconds")
+                # 外部からの追加で同じ名前の古い台帳行が残っている場合は差し替える。
+                ledger_delete(connection, key)
+                connection.execute(
+                    "INSERT INTO files (path, size, mtime_ns, kind, scanned_at) VALUES (?, ?, ?, ?, ?)",
+                    (key, info.st_size, info.st_mtime_ns, kind, now),
+                )
+                if video is not None:
+                    connection.execute(
+                        "INSERT INTO videos (path, size, mtime_ns, duration, fps, width, height, codec, error)"
+                        " VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)",
+                        (key, info.st_size, info.st_mtime_ns, video.get("duration"), video.get("fps"),
+                         video.get("width"), video.get("height"), video.get("codec"), video.get("error")),
+                    )
+                connection.execute(
+                    "INSERT OR REPLACE INTO drop_receipts VALUES (?, ?, ?, ?)",
+                    (key, batch, virtual, _drop_stamp(info)),
+                )
+                connection.commit()
+            except (OSError, sqlite3.Error):
+                target.unlink(missing_ok=True)
+                raise
+    finally:
+        temporary.unlink(missing_ok=True)
+    return {"path": virtual, "warning": video.get("error") if video is not None else None}
+
+
+def _drop_rows(connection: sqlite3.Connection, batch: str) -> list[tuple[str, str, str]]:
+    """指定した追加操作で実際に保存された項目だけを読み出す。"""
+    _drop_receipts(connection)
+    return connection.execute(
+        "SELECT path, virtual_path, stamp FROM drop_receipts WHERE batch = ? ORDER BY path",
+        (_drop_batch(batch),),
+    ).fetchall()
+
+
+def _unchanged_drop(roots: list[Path], key: str, virtual: str, stamp: str) -> Path:
+    """取り消しや登録の直前に、同じファイルが残っていることを確認する。"""
+    entry, _, _ = resolve_entry(roots, virtual)
+    if ledger_key(roots, virtual) != key or _drop_stamp(entry.lstat()) != stamp:
+        raise ExplorerError("追加後にファイルが変更されました", 409)
+    return entry
+
+
+def index_dropped_files(
+    roots: list[Path], ledger_path: Path, state_path: Path | None, batch: str, progress_id: str | None,
+) -> dict:
+    """追加したファイルだけを対象に、既存の検索登録処理を実行する。"""
+    from file_manager.content_search import indexer
+
+    with closing(open_ledger(ledger_path)) as connection:
+        rows = _drop_rows(connection, batch)
+    supported = {key: (path, stamp) for key, path, stamp in rows if indexer.file_kind(path) is not None}
+    errors = []
+    registered = 0
+    if supported and state_path is None:
+        errors = [{"path": path, "error": "内容検索は無効です"} for path, _ in supported.values()]
+    elif supported:
+        with _track_file_operation(progress_id, len(supported)) as report:
+            lock = rag_job._try_lock(rag_job.lock_path(state_path), wait=True)
+            try:
+                keys = set()
+                for key, (path, stamp) in supported.items():
+                    try:
+                        _unchanged_drop(roots, key, path, stamp)
+                    except (ExplorerError, OSError) as error:
+                        errors.append({"path": path, "error": _message(error)})
+                    else:
+                        keys.add(key)
+                if keys:
+                    def count(values: dict) -> None:
+                        """登録済み件数を追加処理のスピナーへ渡す。"""
+                        if report:
+                            report(values["done"] + len(supported) - len(keys))
+
+                    result = indexer.run_index(
+                        roots, ledger_path, state_path, _extract_comic, count, pending_only=True,
+                        only_paths=keys, purge_orphans=False,
+                    )
+                    errors.extend({"path": supported[item["path"]][0], "error": item["error"]} for item in result["errors"])
+                    failed = {item["path"] for item in result["errors"]}
+                    with closing(rag_state.connect(state_path)) as connection:
+                        for key in keys - failed:
+                            if connection.execute("SELECT 1 FROM files WHERE path = ?", (key,)).fetchone():
+                                registered += 1
+                            else:
+                                errors.append({"path": supported[key][0], "error": "検索に登録できませんでした"})
+            except Exception as error:  # noqa: BLE001  追加済みのファイルは残し、登録できなかった理由を返す。
+                LOGGER.exception("追加したファイルを検索に登録できませんでした")
+                registered = 0
+                errors = [{"path": path, "error": _message(error)} for path, _ in supported.values()]
+            finally:
+                os.close(lock)
+    return {"added": len(rows), "registered": registered, "unsupported": len(rows) - len(supported), "errors": errors}
+
+
+def undo_dropped_files(
+    roots: list[Path], connection: sqlite3.Connection, batch: str, stars_path: Path, state_path: Path | None,
+) -> dict:
+    """変更されていない追加ファイルを削除し、台帳と検索登録から外す。"""
+    rows = _drop_rows(connection, batch)
+    if state_path is not None and rows:
+        file_ledger.track_rag_changes(connection)
+    results = []
+    for key, virtual, stamp in rows:
+        def remove(entry: Path, path: str) -> None:
+            """取り消し時点で受信時と同じファイルだけを消す。"""
+            try:
+                _unchanged_drop(roots, key, path, stamp).unlink()
+            except FileNotFoundError:
+                pass  # 以前の取り消しでファイルだけ消えた場合も台帳と検索登録を片付ける。
+
+        result, = delete_entries(roots, connection, [virtual], stars_path, remove_entry=remove)
+        if result["ok"] and state_path is not None:
+            try:
+                with closing(rag_state.connect(state_path)) as rag:
+                    rag_state.delete_under(rag, key)
+                    rag.commit()
+            except (OSError, sqlite3.Error) as error:
+                result = {"path": virtual, "ok": False, "error": f"検索登録を取り消せませんでした: {_message(error)}"}
+        results.append(result)
+        if result["ok"]:
+            if state_path is not None:
+                connection.execute("DELETE FROM rag_pending WHERE path = ?", (key,))
+            connection.execute("DELETE FROM drop_receipts WHERE path = ? AND batch = ?", (key, batch))
+            connection.commit()
+    return {"results": results, "remaining": sum(not item["ok"] for item in results)}
+
+
+def _prepare_trash(connection: sqlite3.Connection) -> None:
+    """削除マークとコピー・移動の取り消し記録を台帳に用意する。"""
+    connection.execute(
+        "CREATE TABLE IF NOT EXISTS trash (path TEXT PRIMARY KEY, id TEXT UNIQUE NOT NULL, "
+        "batch TEXT NOT NULL, virtual_path TEXT NOT NULL, stamp TEXT NOT NULL, marked_at INTEGER NOT NULL)"
+    )
+    connection.execute(
+        "CREATE TABLE IF NOT EXISTS transfer_undo (batch TEXT NOT NULL, position INTEGER NOT NULL, "
+        "mode TEXT NOT NULL, original TEXT NOT NULL, target TEXT NOT NULL, target_key TEXT NOT NULL, stamp TEXT NOT NULL, "
+        "PRIMARY KEY (batch, position))"
+    )
+
+
+def _operation_stamp(path: Path, *, check_ctime: bool = True) -> str:
+    """ファイルの状態、またはサムネイルを除いたフォルダー配下の状態を記録する。"""
+    def file_version(info: os.stat_result):
+        """ゴミ箱では別のハードリンクの削除に伴うctimeの更新を許容する。"""
+        if check_ctime:
+            return _drop_stamp(info)
+        return (info.st_dev, info.st_ino, info.st_size, info.st_mtime_ns)
+
+    info = path.lstat()
+    if not stat.S_ISDIR(info.st_mode):
+        return json.dumps(file_version(info))
+    digest = hashlib.sha256()
+
+    def fail(error: OSError) -> None:
+        """状態を読めない項目を黙って飛ばさない。"""
+        raise error
+
+    for directory, directories, files in os.walk(path, onerror=fail):
+        directories[:] = sorted(name for name in directories if name != THUMB_DIR_NAME)
+        for name in sorted(directories + files):
+            child = Path(directory) / name
+            record = child.lstat()
+            # サムネイル生成に伴うフォルダーの時刻変化は、利用者の編集には当たらない。
+            version = (record.st_dev, record.st_ino) if stat.S_ISDIR(record.st_mode) else file_version(record)
+            digest.update(json.dumps((str(child.relative_to(path)), version)).encode("utf-8"))
+    return json.dumps((info.st_dev, info.st_ino, digest.hexdigest()))
+
+
+def _marks_to_relocate(connection: sqlite3.Connection, source: Path, key: str) -> list[tuple[str, str, bool]]:
+    """移動・改名するフォルダー配下のマークと、移動前に変更されていなかった項目を控える。"""
+    if not _trash_keys(connection):
+        return []
+    prefix = key + os.sep
+    rows = connection.execute(
+        "SELECT id, path, stamp FROM trash WHERE path >= ? AND path < ?", (prefix, key + _AFTER_SEP),
+    )
+    marks = []
+    for identity, child, stamp in rows:
+        relative = child[len(prefix):]
+        try:
+            current = _operation_stamp(source / relative, check_ctime=False) == stamp
+        except OSError:
+            current = False
+        marks.append((identity, relative, current))
+    return marks
+
+
+def _relocate_marks(
+    connection: sqlite3.Connection, marks: list[tuple[str, str, bool]], target: Path, key: str, virtual: str,
+) -> None:
+    """フォルダーの移動先でも削除マークを有効にし、変更済みの印はそのまま保護する。"""
+    for identity, relative, current in marks:
+        stamp = ""
+        if current:
+            try:
+                stamp = _operation_stamp(target / relative, check_ctime=False)
+            except OSError:
+                pass
+        connection.execute(
+            "UPDATE trash SET path = ?, virtual_path = ?, stamp = ? WHERE id = ?",
+            (os.path.join(key, relative), f"{virtual}/{Path(relative).as_posix()}", stamp, identity),
+        )
+
+
+def trash_entries(roots: list[Path], connection: sqlite3.Connection) -> list[dict]:
+    """ゴミ箱の項目を通常の一覧と同じ形式で返す。"""
+    _prepare_trash(connection)
+    entries = []
+    rows = connection.execute(
+        "SELECT t.path, t.id, t.virtual_path, t.marked_at, f.size, f.mtime_ns, d.mtime_ns "
+        "FROM trash AS t LEFT JOIN main.files AS f ON f.path = t.path "
+        "LEFT JOIN main.dirs AS d ON d.path = t.path ORDER BY t.marked_at DESC, t.path"
+    )
+    for key, identity, virtual, marked_at, size, file_mtime, dir_mtime in rows:
+        if _saved_result_ledger_key(roots, virtual) != key:
+            continue
+        is_dir = dir_mtime is not None
+        mtime = dir_mtime if is_dir else file_mtime
+        if mtime is None:
+            try:
+                entry, _, _ = resolve_entry(roots, virtual)
+                info = entry.lstat()
+                is_dir, mtime, size = stat.S_ISDIR(info.st_mode), info.st_mtime_ns, info.st_size
+            except (ExplorerError, OSError):
+                pass
+        entry = _entry_info(Path(virtual).name, virtual, is_dir, mtime, size)
+        entry.update(id=identity, marked_at=marked_at, location=virtual.rsplit("/", 1)[0])
+        entries.append(entry)
+    return entries
+
+
+def _invalidate_trash_thumbnail(roots: list[Path], virtual: str) -> None:
+    """親フォルダーのサムネイルから、削除・復元された項目の古いコマを除く。"""
+    try:
+        entry, root, _ = resolve_entry(roots, virtual)
+        if entry.parent == root:
+            return  # 共有フォルダー自体のサムネイルは作らない。
+        for variant in THUMB_GRID_VARIANTS:
+            thumb_path(entry.parent, variant, "png").unlink(missing_ok=True)
+    except (ExplorerError, OSError) as error:
+        LOGGER.warning("ゴミ箱操作後のサムネイル更新に失敗しました: %s: %s", virtual, error)
+
+
+def restore_trash(roots: list[Path], connection: sqlite3.Connection, ids: list[str]) -> dict:
+    """選択された削除マークを外す。親も選択されていれば先に親を復元する。"""
+    _prepare_trash(connection)
+    selected = set(ids)
+    rows = [row for row in connection.execute("SELECT path, id, virtual_path, batch FROM trash ORDER BY path")
+            if row[1] in selected]
+    keys = _trash_keys(connection)
+    results = []
+    batches = set()
+    for key, identity, virtual, batch in rows:
+        try:
+            entry, _, is_root = resolve_entry(roots, virtual)
+            if is_root or ledger_key(roots, virtual) != key or not os.path.lexists(entry):
+                raise ExplorerError("元の場所に項目が見つかりません", 404)
+            if _in_trash(os.path.dirname(key), keys):
+                raise ExplorerError("親フォルダーも先に復元してください", 409)
+            connection.execute("DELETE FROM trash WHERE id = ?", (identity,))
+            connection.commit()
+            keys.remove(key)
+            batches.add(batch)
+            _invalidate_trash_thumbnail(roots, virtual)
+            results.append({"id": identity, "path": virtual, "ok": True})
+        except (ExplorerError, OSError, sqlite3.Error) as error:
+            connection.rollback()
+            results.append({"id": identity, "path": virtual, "ok": False, "error": _message(error)})
+        selected.remove(identity)
+    results.extend({"id": identity, "ok": False, "error": "ゴミ箱の項目が見つかりません"} for identity in selected)
+    cleared = [batch for batch in batches if not connection.execute("SELECT 1 FROM trash WHERE batch = ?", (batch,)).fetchone()]
+    return {"results": results, "cleared_batches": cleared}
+
+
+def mark_trash(
+    roots: list[Path], connection: sqlite3.Connection, paths: list[str], batch: str,
+    report_progress: Callable[[int], None] | None = None,
+) -> list[dict]:
+    """元の実体と登録済みベクトルを残し、Nookから隠すマークだけを作る。"""
+    _prepare_trash(connection)
+    keys = _trash_keys(connection)
+    results = []
+    for path in dict.fromkeys(paths):
+        try:
+            entry, _, is_root = resolve_entry(roots, path)
+            if is_root:
+                raise ExplorerError("共有フォルダー自体は削除できません", 403)
+            key = ledger_key(roots, path)
+            if _in_trash(key, keys):
+                raise ExplorerError("項目は既にゴミ箱にあります", 409)
+            connection.execute(
+                "INSERT INTO trash VALUES (?, ?, ?, ?, ?, ?)",
+                (key, uuid.uuid4().hex, batch, path, _operation_stamp(entry, check_ctime=False), time.time_ns()),
+            )
+            connection.commit()
+            keys.add(key)
+            _invalidate_trash_thumbnail(roots, path)
+            results.append({"path": path, "ok": True})
+        except (ExplorerError, OSError, sqlite3.Error) as error:
+            connection.rollback()
+            results.append({"path": path, "ok": False, "error": _message(error)})
+        if report_progress is not None:
+            report_progress(len(results))
+    return results
+
+
+def _verify_operation_target(
+    roots: list[Path], path: str, key: str, stamp: str, *, allow_missing: bool = False, check_ctime: bool = True,
+) -> Path:
+    """別のファイルへ置き換わった項目を誤って削除・移動しない。"""
+    entry, _, is_root = resolve_entry(roots, path)
+    if is_root or ledger_key(roots, path) != key:
+        raise ExplorerError("項目の場所が変更されました", 409)
+    try:
+        if not stamp or _operation_stamp(entry, check_ctime=check_ctime) != stamp:
+            raise ExplorerError("操作後に項目が変更されました", 409)
+    except FileNotFoundError:
+        if not allow_missing:
+            raise
+    return entry
+
+
+def empty_trash(
+    roots: list[Path], connection: sqlite3.Connection, ids: list[str], stars_path: Path, state_path: Path | None,
+    report_progress: Callable[[int], None] | None,
+) -> list[dict]:
+    """確認画面に出したマークだけを完全削除する。"""
+    _prepare_trash(connection)
+    selected = set(ids)
+    rows = [
+        row for row in connection.execute("SELECT path, id, virtual_path, stamp FROM trash ORDER BY path")
+        if row[1] in selected
+    ]
+    results = []
+    removed = set()
+    for key, identity, path, stamp in rows:
+        def remove(entry: Path, virtual: str) -> None:
+            """ゴミ箱に入れたときと同じ実体だけを消す。"""
+            _verify_operation_target(roots, virtual, key, stamp, allow_missing=True, check_ctime=False)
+            if os.path.lexists(entry):
+                _remove(entry)
+
+        if _in_trash(key, removed):
+            result = {"path": path, "ok": True}
+        else:
+            result, = delete_entries(roots, connection, [path], stars_path, state_path, remove_entry=remove)
+        if result["ok"]:
+            connection.execute(f"DELETE FROM trash WHERE {_under_condition()}", _under_params(key))
+            connection.commit()
+            removed.add(key)
+        results.append(result)
+        if report_progress is not None:
+            report_progress(len(results))
+    return results
+
+
+def _record_transfer_undo(
+    roots: list[Path], connection: sqlite3.Connection, batch: str, mode: str, destination: str, results: list[dict],
+) -> bool:
+    """成功したコピー・移動の宛先と、戻すべき元のパスを記録する。"""
+    _prepare_trash(connection)
+    saved = False
+    for position, result in enumerate(results):
+        if not result["ok"]:
+            continue
+        target = result.get("new_path") or f"{destination}/{result['name']}"
+        try:
+            entry, _, _ = resolve_entry(roots, target)
+            stamp = _operation_stamp(entry)
+        except (ExplorerError, OSError) as error:
+            LOGGER.warning("取り消しのための項目の状態を取得できませんでした: %s: %s", target, error)
+            # 状態を確かめられない項目は、取り消し時に理由を出す。
+            stamp = ""
+        connection.execute(
+            "INSERT INTO transfer_undo VALUES (?, ?, ?, ?, ?, ?, ?)",
+            (batch, position, mode, result["path"], target, ledger_key(roots, target), stamp),
+        )
+        saved = True
+    connection.commit()
+    return saved
+
+
+def undo_file_action(
+    roots: list[Path], connection: sqlite3.Connection, batch: str, mode: str,
+    stars_path: Path, state_path: Path | None,
+) -> dict:
+    """直前の一組の操作を、項目ごとに安全に取り消す。"""
+    if mode == "upload":
+        return undo_dropped_files(roots, connection, batch, stars_path, state_path)
+    _prepare_trash(connection)
+    if mode == "delete":
+        rows = connection.execute("SELECT virtual_path FROM trash WHERE batch = ?", (batch,)).fetchall()
+        connection.execute("DELETE FROM trash WHERE batch = ?", (batch,))
+        connection.commit()
+        for path, in rows:
+            _invalidate_trash_thumbnail(roots, path)
+        return {"results": [{"path": path, "ok": True} for path, in rows], "remaining": 0}
+    rows = connection.execute(
+        "SELECT position, original, target, target_key, stamp FROM transfer_undo "
+        "WHERE batch = ? AND mode = ? ORDER BY position DESC", (batch, mode),
+    ).fetchall()
+    results = []
+    for position, original, target, key, stamp in rows:
+        try:
+            _verify_operation_target(roots, target, key, stamp)
+            if mode == "copy":
+                result, = delete_entries(roots, connection, [target], stars_path, state_path)
+            else:
+                parent, name = original.rsplit("/", 1)
+                result, = move_entries(
+                    roots, connection, [target], parent, stars_path, state_path, exact_name=name,
+                )
+            ok = result["ok"]
+            results.append({"path": original if mode == "move" else target, "ok": ok,
+                            "error": result.get("error"), "removed": target if ok else None})
+            if ok:
+                connection.execute("DELETE FROM transfer_undo WHERE batch = ? AND position = ?", (batch, position))
+                connection.commit()
+        except (ExplorerError, OSError, sqlite3.Error) as error:
+            results.append({"path": target, "ok": False, "error": _message(error)})
+    return {"results": results, "remaining": sum(not item["ok"] for item in results)}
 
 
 # 状態: 削除確認を待っている検索結果。キャンセルされた結果も件数を制限して保持する。
@@ -1919,6 +2667,7 @@ def preview_duplicate_files(
 def _delete_duplicate_group(
     roots: list[Path], connection: sqlite3.Connection, group: list[_DuplicateFile],
     stars_path: Path | None, rag_state_path: Path | None, check_cancelled: Callable[[], None],
+    trash_batch: str | None,
 ):
     """検索後に変化した組は処理せず、削除を確定するたびに結果を返す。"""
     keeper, *candidates = group
@@ -1930,6 +2679,8 @@ def _delete_duplicate_group(
                 raise ExplorerError(".DS_Storeは削除対象外です。再検索してください", 409)
             _check_duplicate_location(roots, file)
             _check_duplicate_file(file.path, file.info)
+            if trash_batch is not None:
+                _require_visible(roots, connection, file.virtual_path)
     except (ExplorerError, OSError) as error:
         for target in targets:
             check_cancelled()
@@ -1952,13 +2703,21 @@ def _delete_duplicate_group(
         _check_duplicate_file(keeper.path, keeper_info, check_ctime=(keeper_info.st_dev, keeper_info.st_ino) not in removed_links)
         _check_duplicate_file(entry, info, check_ctime=identity not in removed_links)
         check_cancelled()
-        entry.unlink()
-        if info.st_nlink > 1:
-            removed_links.add(identity)
+        if trash_batch is None:
+            entry.unlink()
+            if info.st_nlink > 1:
+                removed_links.add(identity)
 
     for target in targets:
         check_cancelled()
-        yield from delete_entries(roots, connection, [target], stars_path, rag_state_path, remove_entry=remove_duplicate)
+        if trash_batch is None:
+            yield from delete_entries(roots, connection, [target], stars_path, rag_state_path, remove_entry=remove_duplicate)
+        else:
+            try:
+                remove_duplicate(expected[target].path, target)
+                yield from mark_trash(roots, connection, [target], trash_batch)
+            except (ExplorerError, OSError) as error:
+                yield {"path": target, "ok": False, "error": _message(error)}
 
 
 def delete_duplicate_files(
@@ -1966,6 +2725,7 @@ def delete_duplicate_files(
     stars_path: Path | None = None, rag_state_path: Path | None = None,
     *, check_cancelled: Callable[[], None] = _ignore_comparison_cancellation,
     report_progress: Callable[[str, int, int], None] = _ignore_comparison_progress,
+    trash_batch: str | None = None,
 ) -> list[dict]:
     """確認済みの候補を削除し、中止時は確定済みの結果を呼び出し元に返す。"""
     with _DUPLICATE_PREVIEW_LOCK:
@@ -1977,7 +2737,7 @@ def delete_duplicate_files(
     results = []
     try:
         for group in preview:
-            for result in _delete_duplicate_group(roots, connection, group, stars_path, rag_state_path, check_cancelled):
+            for result in _delete_duplicate_group(roots, connection, group, stars_path, rag_state_path, check_cancelled, trash_batch):
                 results.append(result)
                 report_progress("delete", len(results), total)
     except _ComparisonCancelled as error:
@@ -2066,6 +2826,7 @@ def rename_entry(
     entry, _, is_root = resolve_entry(roots, virtual_path)
     if is_root:
         raise ExplorerError("共有フォルダー自体はリネームできません", 403)
+    _require_visible(roots, connection, virtual_path)
     new_name = new_name.strip()
     if new_name in {"", ".", ".."} or "/" in new_name or "\\" in new_name or "\0" in new_name:
         raise ExplorerError("使用できない名前です")
@@ -2077,13 +2838,15 @@ def rename_entry(
     target = entry.parent / new_name
     if target.exists() or target.is_symlink():
         raise ExplorerError("同じ名前の項目が既にあります", 409)
+    new_virtual = f"{parent_virtual}/{new_name}"
+    old_key, new_key = ledger_key(roots, virtual_path), ledger_key(roots, new_virtual)
+    marked = _marks_to_relocate(connection, entry, old_key)
     entry.rename(target)
     # 中の.thumbはフォルダーごと移る。親の.thumbにある自分のサムネイル（フォルダーはグリッド用）を改名する。
     _rename_thumb(entry, target)
-    new_virtual = f"{parent_virtual}/{new_name}"
-    old_key, new_key = ledger_key(roots, virtual_path), ledger_key(roots, new_virtual)
     try:
         ledger_rename(connection, old_key, new_key)
+        _relocate_marks(connection, marked, target, new_key, new_virtual)
         connection.commit()
     except sqlite3.Error as error:
         connection.rollback()
@@ -2487,7 +3250,7 @@ def _image_sections(target: Path) -> list[dict]:
 
 def _archive_file_names(target: Path) -> list[str]:
     """書庫を展開せず、全階層のファイル名を取得する。"""
-    if target.suffix.casefold() == ".zip":
+    if target.suffix.casefold() in ZIP_COMIC_SUFFIXES:
         with zipfile.ZipFile(target) as archive:
             return [info.filename for info in archive.infolist() if not info.is_dir()]
     if THUMB_SPLIT_RAR_PATTERN.search(target.name):
@@ -2828,7 +3591,7 @@ def _count_batch(key: str, error: dict | None = None) -> None:
             _REPAIR_BATCH_STATE["errors"].append(error)
 
 
-def _batch_files(roots: list[Path], virtual_paths: list[str]) -> list[str]:
+def _batch_files(roots: list[Path], virtual_paths: list[str], trashed: set[str] | None = None) -> list[str]:
     """選んだ項目を、ファイルの仮想パスの並びにする（フォルダーは配下すべて。.thumbは除き、重複は1つにする）。"""
     found: dict[str, None] = {}
     for virtual_path in virtual_paths:
@@ -2851,7 +3614,9 @@ def _batch_files(roots: list[Path], virtual_paths: list[str]) -> list[str]:
             prefix = base if relative == "." else f"{base}/{relative}"
             for name in sorted(file_names):
                 found[f"{prefix}/{name}"] = None
-    return list(found)
+    if not trashed:
+        return list(found)
+    return [path for path in found if not _in_trash(ledger_key(roots, path), trashed)]
 
 
 def _repair_batch_file(roots: list[Path], ledger_path: Path, virtual_path: str) -> None:
@@ -2899,7 +3664,8 @@ def run_repair_batch(roots: list[Path], ledger_path: Path, virtual_paths: list[s
         running=True, scanning=True, total=0, done=0, repaired=0, skipped=0, failed=0, active={}, errors=[], error=""
     )
     try:
-        files = _batch_files(roots, virtual_paths)
+        with closing(open_ledger(ledger_path)) as connection:
+            files = _batch_files(roots, virtual_paths, _trash_keys(connection))
         _update_batch(scanning=False, total=len(files))
         with ThreadPoolExecutor(max_workers=REPAIR_BATCH_WORKERS, thread_name_prefix="repair") as executor:
             for future in [executor.submit(_repair_batch_file, roots, ledger_path, path) for path in files]:
@@ -3128,8 +3894,9 @@ def run_split_batch(
 
     _SPLIT_BATCH.reset(running=True, scanning=True)
     try:
-        files = [path for path in _batch_files(roots, virtual_paths)
-                 if Path(path).suffix.casefold() in SPLIT_VIDEO_SUFFIXES]
+        with closing(open_ledger(ledger_path)) as connection:
+            files = [path for path in _batch_files(roots, virtual_paths, _trash_keys(connection))
+                     if Path(path).suffix.casefold() in SPLIT_VIDEO_SUFFIXES]
         _SPLIT_BATCH.update(scanning=False, total=len(files))
         with ThreadPoolExecutor(max_workers=SPLIT_BATCH_WORKERS, thread_name_prefix="split") as executor:
             for future in [
@@ -3351,10 +4118,11 @@ def tag_view(
     prefixes = tuple(key + os.sep for key in search_scope_keys(roots, scope)) if selected else ()
     tags_by_path = {}
     entries = []
+    trashed = _trash_keys(connection) if connection is not None else set()
     for star in data["stars"]:
         result = _star_result(star)
         key = result.get("path")
-        if not isinstance(key, str) or result.get("archive_member"):
+        if not isinstance(key, str) or result.get("archive_member") or _in_trash(key, trashed):
             continue
         path = virtual_from_key(roots, key)
         if path is None or path in tags_by_path:
@@ -3393,11 +4161,13 @@ def _tag_target_keys(roots: list[Path], connection: sqlite3.Connection, body: di
     if not paths:
         raise ExplorerError("タグを付けるファイルを指定してください")
     keys = {}
+    trashed = _trash_keys(connection)
     for path in dict.fromkeys(paths):
         parts = split_virtual_path(path)
         root = _virtual_root_index(roots, parts)
         key = str(roots[root].joinpath(*parts[1:]))
-        if len(parts) == 1 or connection.execute("SELECT 1 FROM files WHERE path = ?", (key,)).fetchone() is None:
+        if (len(parts) == 1 or _in_trash(key, trashed)
+                or connection.execute("SELECT 1 FROM files WHERE path = ?", (key,)).fetchone() is None):
             raise ExplorerError("タグを付けるファイルが見つかりません", 404)
         keys[key] = None
     return list(keys)
@@ -3473,7 +4243,7 @@ def tag_action(roots: list[Path], connection: sqlite3.Connection, stars_path: Pa
             raise ExplorerError("未対応のタグ操作です")
         data["version"] = 2
         tag_store.save(stars_path, data)
-        return tag_view(roots, None, data, [])
+        return tag_view(roots, connection, data, [])
 
 
 def update_star(
@@ -3741,18 +4511,76 @@ def content_entries(
     return entries
 
 
+def _match_epub_text(
+    roots: list[Path], connection: sqlite3.Connection, scope_keys: list[str], query: str,
+    entries: list[dict], starred: dict[str, int],
+) -> list[dict]:
+    """EPUB本文の一致を先に返し、作品名と該当箇所を表示に使う。"""
+    from rag.ebook import epub_search_text
+
+    phrase = " ".join(query.strip("「」『』\"“”").split())
+    if not phrase:
+        return entries
+    candidates = {}
+    for scope in scope_keys:
+        for key, size, mtime_ns in connection.execute(
+            f"SELECT path, size, mtime_ns FROM files WHERE {_under_condition()} AND lower(path) LIKE '%.epub'",
+            _under_params(scope),
+        ):
+            candidates[key] = (size, mtime_ns)
+    by_path = {entry["path"]: entry for entry in entries}
+    exact = []
+    for key, (size, mtime_ns) in candidates.items():
+        info = _result_entry(roots, key, False, mtime_ns, size, starred)
+        if info is None:
+            continue
+        try:
+            target = resolve_target(roots, info["path"])
+            stat = target.stat()
+            if (stat.st_size, stat.st_mtime_ns) != (size, mtime_ns):
+                continue
+            title, chapters = epub_search_text(target, (size, mtime_ns, stat.st_dev, stat.st_ino))
+        except (ExplorerError, OSError, ValueError, KeyError, SyntaxError, RuntimeError, NotImplementedError, zipfile.BadZipFile):
+            continue
+        entry = by_path.get(info["path"])
+        if entry is not None and title:
+            entry["hit"]["title"] = title
+        for chapter, heading, text in chapters:
+            position = text.find(phrase)
+            if position < 0:
+                continue
+            end = position + len(phrase)
+            hit = {
+                "type": "ebook_chapter", "exact": True, "title": title,
+                "chapter": chapter, "chapter_title": heading,
+                "text": text[max(0, position - 18):end + 38],
+            }
+            info.update(match="content", hit=hit)
+            exact.append(info)
+            break
+    replaced = {entry["path"] for entry in exact}
+    return exact + [entry for entry in entries if entry["path"] not in replaced]
+
+
 def search_contents(
     roots: list[Path], connection: sqlite3.Connection, query: str, scope: str,
     starred: dict[str, int], rag_state_path: Path,
-    *, report_progress: Callable[[str, int, int], None] = _ignore_comparison_progress,
+    *, report_progress: Callable[[str, int, int], None] = _ignore_comparison_progress, exact_epub_only: bool = False,
 ) -> dict:
     """文章で内容を検索する（初回はモデル・Qdrantを起動する）。"""
     from file_manager.content_search import search as rag_search
 
+    query = _search_query(query)
+    scopes = search_scope_keys(roots, scope)
+    if exact_epub_only:
+        return {"entries": _match_epub_text(roots, connection, scopes, query, [], starred)}
+    trashed = _trash_keys(connection)
     results = rag_search.search_text(
-        _search_query(query), search_scope_keys(roots, scope), rag_state_path, report_progress=report_progress,
+        query, scopes, rag_state_path, report_progress=report_progress,
+        allow_path=(lambda key: not _in_trash(key, trashed)) if trashed else None,
     )
-    return {"entries": content_entries(roots, connection, results, starred)}
+    entries = content_entries(roots, connection, results, starred)
+    return {"entries": _match_epub_text(roots, connection, scopes, query, entries, starred)}
 
 
 def search_similar(
@@ -3763,11 +4591,14 @@ def search_similar(
     """ファイルに似た内容を検索する。"""
     from file_manager.content_search import search as rag_search
 
+    _require_visible(roots, connection, virtual_path)
     source = resolve_target(roots, virtual_path)
     if not source.is_file():
         raise ExplorerError("ファイルが見つかりません", 404)
+    trashed = _trash_keys(connection)
     results = rag_search.search_similar(
         source, search_scope_keys(roots, scope), rag_state_path, _extract_comic, report_progress=report_progress,
+        allow_path=(lambda key: not _in_trash(key, trashed)) if trashed else None,
     )
     return {"entries": content_entries(roots, connection, results, starred)}
 
@@ -3797,9 +4628,10 @@ def search_by_references(
         raise ExplorerError("しきい値は0以上1以下の数値で指定してください")
     scope_keys = search_scope_keys(roots, scope)
     query = _search_query(query) if query.strip() else ""
+    trashed = _trash_keys(connection)
     sources: dict[str, Path] = {}
     for key, level in starred.items():
-        if key_paths is not None or not use_keys or level != SEARCH_KEY_LEVEL or file_kind(key) is None:
+        if key_paths is not None or not use_keys or level != SEARCH_KEY_LEVEL or file_kind(key) is None or _in_trash(key, trashed):
             continue
         virtual = virtual_from_key(roots, key)
         if virtual is not None:
@@ -3810,6 +4642,7 @@ def search_by_references(
             except (ExplorerError, OSError):
                 continue
     for path in dict.fromkeys([*(key_paths or []), *([reference] if reference else [])]):
+        _require_visible(roots, connection, path)
         key = ledger_key(roots, path)
         if path in selected_keys and starred.get(key) != SEARCH_KEY_LEVEL:
             raise ExplorerError("選択した見本に🗝️タグが付いていません", 409)
@@ -3832,7 +4665,7 @@ def search_by_references(
 
     def allow_path(path: str) -> bool:
         """見本自身を除き、検索語があれば名前か内容の一致も要求する。"""
-        if path in sources:
+        if path in sources or _in_trash(path, trashed):
             return False
         if not terms or path in content_matches:
             return True
@@ -4055,8 +4888,11 @@ def save_shared_group_operations(directory: Path, result_id: str, operations: li
             raise ExplorerError("類似グループの操作結果が不正です")
         path = operation.get("path")
         status = operation.get("operationStatus")
-        if not isinstance(path, str) or path not in entries or status not in ("移動済み", "削除済み"):
+        if not isinstance(path, str) or path not in entries or status not in ("移動済み", "削除済み", ""):
             raise ExplorerError("類似グループの操作結果が不正です")
+        if status == "":
+            changes[path] = None
+            continue
         saved = entries[path]
         if not isinstance(saved.get("mtime"), (int, float)) or not isinstance(saved.get("size"), int):
             raise ExplorerError("類似グループの保存データが不正です")
@@ -4075,8 +4911,9 @@ def load_shared_group_view(
     saved = load_shared_group_result(directory, result_id)
     processed = {entry["path"]: entry for entry in saved["processed"]}
     processed.update(_shared_group_operations(directory, result_id))
+    processed = {path: entry for path, entry in processed.items() if entry is not None}
     paths = [entry["path"] for group in saved["groups"] for entry in group if entry["path"] not in processed]
-    with closing(open_ledger(ledger_path)) as connection:
+    with closing(open_visible_ledger(ledger_path)) as connection:
         view = similar_group_entries(roots, connection, paths, starred)
     return {**saved, "processed": list(processed.values()), **view}
 
@@ -4084,7 +4921,7 @@ def load_shared_group_view(
 def load_shared_search_result(directory: Path, result_id: str, roots: list[Path], ledger_path: Path) -> dict:
     """保存した検索結果から、台帳で確認できなくなった行を除いて返す。"""
     saved = _load_shared_result(directory, result_id, "検索結果")
-    with closing(open_ledger(ledger_path)) as connection:
+    with closing(open_visible_ledger(ledger_path)) as connection:
         for key in ("nameEntries", "contentEntries"):
             saved[key] = [entry for entry in saved[key] if _shared_search_entry_is_current(roots, connection, entry)]
     return saved
@@ -4371,6 +5208,10 @@ def _run_event_trimmer(
             event_trimmer.check_stop(cancel)
             reference = _event_reference(roots, ledger_path, settings)
             reference_key = None if settings.get("upload") else ledger_key(roots, settings["reference"])
+            with closing(open_ledger(ledger_path)) as connection:
+                trashed = _trash_keys(connection)
+            if reference_key and _in_trash(reference_key, trashed):
+                raise ExplorerError("見本ファイルはゴミ箱にあります", 404)
             scope_keys, directory = _event_scope(roots, settings.get("scope"))
             vectors, reference_stamp = _event_reference_vectors(ledger_path, rag_state_path, settings, reference)
             event_trimmer.check_stop(cancel)
@@ -4388,7 +5229,8 @@ def _run_event_trimmer(
 
             matches = search.search_event_videos(
                 vectors, scope_keys, rag_state_path,
-                threshold=settings["threshold"], allow_path=lambda key: key != reference_key, progress=search_progress,
+                threshold=settings["threshold"], allow_path=lambda key: key != reference_key and not _in_trash(key, trashed),
+                progress=search_progress,
             )
             event_trimmer.check_stop(cancel)
             if _event_file_stamp(reference.stat()) != reference_stamp:
@@ -4590,13 +5432,18 @@ class ExplorerRequestHandler(BaseHTTPRequestHandler):
         """静的ファイル・一覧・ファイル配信を返す。"""
         url = urlsplit(self.path)
         query = parse_qs(url.query)
+        if url.path == "/ebook-reader":
+            self._serve_ebook_reader()
+            return
         if url.path == "/api/comparisons/status":
             self._send_json(200, {"progress": _comparison_progress(_query_value(query, "id"))})
             return
         if url.path == "/api/file-operations/status":
             with _FILE_OPERATION_PROGRESS_LOCK:
                 progress = _FILE_OPERATION_PROGRESS.get(_query_value(query, "id"))
-            self._send_json(200, {"progress": {"done": progress[0], "total": progress[1]} if progress else None})
+            with _OPERATION_CONDITION:
+                running = _OPERATION_COUNT > 0
+            self._send_json(200, {"running": running, "progress": {"done": progress[0], "total": progress[1]} if progress else None})
             return
         if url.path == "/locale.js" or url.path in STATIC_FILES:
             if url.path == "/locale.js":
@@ -4646,6 +5493,22 @@ class ExplorerRequestHandler(BaseHTTPRequestHandler):
             self._send_json(200, {"names": [root.name or str(root) for root in self.roots]})
             return
         try:
+            item_path = _query_value(query, "path")
+            preview_routes = {
+                "/api/file", "/api/thumb", "/api/thumb/detail", "/api/comic", "/api/comic/image", "/api/comic/page", "/api/info",
+            }
+            trash_preview = ""
+            if item_path and url.path in preview_routes | {"/api/list", "/api/comic/images", "/api/video/repairable"}:
+                with closing(open_ledger(self.ledger_path)) as connection:
+                    identity = _query_value(query, "trash")
+                    if identity and url.path in preview_routes:
+                        trash_preview = _require_trash_preview(self.roots, connection, item_path, identity)
+                    else:
+                        _require_visible(self.roots, connection, item_path)
+            if url.path == "/api/trash":
+                with closing(open_ledger(self.ledger_path)) as connection:
+                    self._send_json(200, {"entries": trash_entries(self.roots, connection)})
+                return
             if url.path == "/api/event-trimmer":
                 self._send_json(200, event_trimmer_status(self.roots, self.ledger_path))
                 return
@@ -4674,11 +5537,8 @@ class ExplorerRequestHandler(BaseHTTPRequestHandler):
                 except RuntimeError as error:
                     self._send_json(500, {"error": str(error)})
                     return
-                if selected:
-                    with closing(open_ledger(self.ledger_path)) as connection:
-                        result = tag_view(self.roots, connection, data, selected, _query_value(query, "scope"))
-                else:
-                    result = tag_view(self.roots, None, data, [])
+                with closing(open_visible_ledger(self.ledger_path)) as connection:
+                    result = tag_view(self.roots, connection, data, selected, _query_value(query, "scope"))
                 self._send_json(200, result)
                 return
             if url.path in {"/api/list", "/api/stars", "/api/all"}:
@@ -4688,7 +5548,7 @@ class ExplorerRequestHandler(BaseHTTPRequestHandler):
                     stars = load_stars(self.stars_path)
                 except RuntimeError as error:
                     stars, star_error = [], str(error)
-                connection = open_ledger(self.ledger_path)
+                connection = open_visible_ledger(self.ledger_path)
                 try:
                     if url.path == "/api/list":
                         data = list_directory(
@@ -4707,10 +5567,13 @@ class ExplorerRequestHandler(BaseHTTPRequestHandler):
                 self._send_json(200, data)
                 return
             if url.path == "/api/file":
-                self._serve_file(resolve_target(self.roots, _query_value(query, "path")))
+                file_path = resolve_target(self.roots, _query_value(query, "path"))
+                if _query_value(query, "ebook") == "1":
+                    self._check_ebook(file_path)
+                self._serve_file(file_path)
                 return
             if url.path == "/api/thumb":
-                self._serve_thumb(_query_value(query, "path"), _query_value(query, "variant"))
+                self._serve_thumb(item_path, _query_value(query, "variant"), previewing=trash_preview)
                 return
             if url.path == "/api/thumb/detail":
                 data = thumbnail_detail(self.roots, self.ledger_path, _query_value(query, "path"))
@@ -4718,8 +5581,13 @@ class ExplorerRequestHandler(BaseHTTPRequestHandler):
                 self._send_json(200, data, cache_control=cache_control)
                 return
             if url.path == "/api/comic":
+                path = _query_value(query, "path")
+                if Path(path).suffix.casefold() == ".pdf":
+                    source = resolve_target(self.roots, path)
+                    self._send_json(200, {"pages": pdf_comic_info(source)})
+                    return
                 directory, pages = ensure_comic(
-                    self.roots, _query_value(query, "path"), self.comic_cache_path
+                    self.roots, path, self.comic_cache_path
                 )
                 self._send_json(200, {"pages": len(pages), "key": directory.name})
                 return
@@ -4729,7 +5597,7 @@ class ExplorerRequestHandler(BaseHTTPRequestHandler):
                     stars = load_stars(self.stars_path)
                 except RuntimeError:
                     stars = []
-                connection = open_ledger(self.ledger_path)
+                connection = open_visible_ledger(self.ledger_path)
                 try:
                     images = list_sibling_images(
                         self.roots, connection, _query_value(query, "path"), starred_paths(stars)
@@ -4742,7 +5610,10 @@ class ExplorerRequestHandler(BaseHTTPRequestHandler):
                 self._serve_image_screen(query)
                 return
             if url.path == "/api/locate":
-                self._send_json(200, locate_path(self.roots, _query_value(query, "path")))
+                found = locate_path(self.roots, _query_value(query, "path"))
+                with closing(open_ledger(self.ledger_path)) as connection:
+                    _require_visible(self.roots, connection, found["path"])
+                self._send_json(200, found)
                 return
             if url.path == "/api/info":
                 # プレビューの情報ボタンに、ファイルに付いたタグの名前も添える。
@@ -4751,7 +5622,8 @@ class ExplorerRequestHandler(BaseHTTPRequestHandler):
                     stored = tag_store.load(self.stars_path)
                 except RuntimeError:
                     stored = {"stars": []}
-                tags = tag_view(self.roots, None, stored, [])
+                with closing(open_visible_ledger(self.ledger_path)) as connection:
+                    tags = tag_view(self.roots, connection, stored, [])
                 tag_ids = tags["assignments"].get(path, [])
                 names = ", ".join(tag["name"] for tag in tags["tags"] if tag["id"] in tag_ids)
                 connection = open_ledger(self.ledger_path)
@@ -4786,6 +5658,12 @@ class ExplorerRequestHandler(BaseHTTPRequestHandler):
 
     def do_POST(self) -> None:
         """削除・コピー・移動・リネーム・台帳の同期を実行する。"""
+        if urlsplit(self.path).path in {"/api/uploads/file", "/api/uploads/index", "/api/uploads/undo"}:
+            self._handle_dropped_files()
+            return
+        if self.path in {"/api/trash/empty", "/api/trash/restore", "/api/undo"}:
+            self._handle_trash_action()
+            return
         if self.path == "/api/search/references":
             self._handle_reference_search()
             return
@@ -4881,7 +5759,7 @@ class ExplorerRequestHandler(BaseHTTPRequestHandler):
                     raise ExplorerError("検索対象のフォルダーを開いてください")
                 ticket_id = body.get("comparison_id")
                 with _comparison_checkpoint(ticket_id) as check_cancelled:
-                    with closing(open_ledger(self.ledger_path)) as connection:
+                    with closing(open_visible_ledger(self.ledger_path)) as connection:
                         data = preview_duplicate_files(
                             self.roots, connection, folder_path, paths, check_cancelled=check_cancelled,
                             report_progress=_comparison_reporter(ticket_id),
@@ -4896,7 +5774,10 @@ class ExplorerRequestHandler(BaseHTTPRequestHandler):
             return
         if self.path == "/api/open-windows":
             try:
-                windows_path = open_in_windows(self.roots, str(self._read_json().get("path", "")))
+                path = str(self._read_json().get("path", ""))
+                with closing(open_ledger(self.ledger_path)) as connection:
+                    _require_visible(self.roots, connection, path)
+                windows_path = open_in_windows(self.roots, path)
                 self._send_json(200, {"windows_path": windows_path})
             except ExplorerError as error:
                 self._send_json(error.status, {"error": str(error)})
@@ -4910,57 +5791,69 @@ class ExplorerRequestHandler(BaseHTTPRequestHandler):
             self.send_error(404)
             return
         # 操作中は同期が書き込みを待つ（同期は約0.5秒ごとに確定するので、操作の書き込みもすぐ通る）。
-        with ledger_operation():
+        change_lock = nullcontext() if self.path in {"/api/video/repair", "/api/tags", "/api/stars"} else _DROP_FILES_LOCK
+        with ledger_operation(), change_lock:
             connection = None
             try:
                 body = self._read_json()
                 connection = open_ledger(self.ledger_path)
                 if self.path in {"/api/delete", "/api/paste", "/api/move"}:
+                    batch = uuid.uuid4().hex
                     paths = _string_list(body.get("paths" if self.path == "/api/delete" else "sources"))
                     destination = str(body.get("destination", ""))
                     with _track_file_operation(body.get("progress_id"), len(paths)) as report:
                         if self.path == "/api/delete":
-                            results = delete_entries(
-                                self.roots, connection, paths, self.stars_path, self.rag_state_path,
-                                report_progress=report,
-                            )
+                            mode = "delete"
+                            results = mark_trash(self.roots, connection, paths, batch, report)
                         elif self.path == "/api/paste":
+                            mode = "copy"
                             results = paste_entries(
                                 self.roots, connection, paths, destination, self.rag_state_path,
                                 report_progress=report,
                             )
                         else:
+                            mode = "move"
                             results = move_entries(
                                 self.roots, connection, paths, destination, self.stars_path, self.rag_state_path,
                                 report_progress=report,
                             )
-                    self._send_json(200, {"results": results})
+                    saved = any(item["ok"] for item in results) if mode == "delete" else _record_transfer_undo(
+                        self.roots, connection, batch, mode, destination, results,
+                    )
+                    self._send_json(200, {"results": results, "undo": {"batch": batch, "mode": mode} if saved else None})
                 elif self.path == "/api/duplicates/delete":
                     ticket_id = body.get("comparison_id")
+                    batch = uuid.uuid4().hex
+                    cancelled = False
                     try:
                         with _comparison_checkpoint(ticket_id, check_after=False) as check_cancelled:
                             results = delete_duplicate_files(
                                 self.roots, connection, str(body.get("token", "")), self.stars_path, self.rag_state_path,
                                 check_cancelled=check_cancelled, report_progress=_comparison_reporter(ticket_id),
+                                trash_batch=batch,
                             )
                     except _ComparisonCancelled as error:
-                        self._send_json(200, {"cancelled": True, "results": error.results or []})
-                    else:
-                        self._send_json(200, {"results": results})
+                        cancelled = True
+                        results = error.results or []
+                    self._send_json(200, {"cancelled": cancelled, "results": results,
+                                          "undo": {"batch": batch, "mode": "delete"} if any(item["ok"] for item in results) else None})
                 elif self.path == "/api/tags":
                     self._send_json(200, tag_action(self.roots, connection, self.stars_path, body))
                 elif self.path == "/api/stars":
+                    _require_visible(self.roots, connection, str(body.get("path", "")))
                     update_star(
                         self.roots, connection, self.stars_path,
                         str(body.get("action", "")), str(body.get("path", "")), body.get("level"),
                     )
                     self._send_json(200, {"ok": True})
                 elif self.path == "/api/mkdir":
+                    _require_visible(self.roots, connection, str(body.get("path", "")))
                     new_path = create_folder(
                         self.roots, connection, str(body.get("path", "")), str(body.get("name", ""))
                     )
                     self._send_json(200, {"path": new_path})
                 elif self.path == "/api/video/repair":
+                    _require_visible(self.roots, connection, str(body.get("path", "")))
                     repair_video(self.roots, connection, str(body.get("path", "")), expected_kind=str(body.get("kind", "")))
                     self._send_json(200, {"ok": True})
                 else:
@@ -4977,6 +5870,86 @@ class ExplorerRequestHandler(BaseHTTPRequestHandler):
                 if connection is not None:
                     connection.close()
 
+    def _handle_trash_action(self) -> None:
+        """確認済みの完全削除、または取り消しを実行する。"""
+        try:
+            if self.headers.get_content_type() != "application/json":
+                raise ExplorerError("操作をJSONで指定してください", 415)
+            body = self._read_json()
+            with ledger_operation():
+                lock = rag_job._try_lock(rag_job.lock_path(self.rag_state_path), wait=True) if self.rag_state_path else None
+                try:
+                    with _DROP_FILES_LOCK, closing(open_ledger(self.ledger_path)) as connection:
+                        if self.path == "/api/trash/empty":
+                            ids = _string_list(body.get("ids"))
+                            with _track_file_operation(body.get("progress_id"), len(ids)) as report:
+                                data = {"results": empty_trash(self.roots, connection, ids, self.stars_path, self.rag_state_path, report)}
+                        elif self.path == "/api/trash/restore":
+                            data = restore_trash(self.roots, connection, _string_list(body.get("ids")))
+                        else:
+                            batch = _drop_batch(body.get("batch"))
+                            mode = body.get("mode")
+                            if mode not in ("upload", "delete", "copy", "move"):
+                                raise ExplorerError("取り消す操作が不正です")
+                            data = undo_file_action(self.roots, connection, batch, mode, self.stars_path, self.rag_state_path)
+                            group = body.get("group")
+                            if isinstance(group, str) and SHARED_RESULT_ID.fullmatch(group) and mode in ("move", "delete"):
+                                operations = [{"path": item["path"], "operationStatus": ""} for item in data["results"] if item["ok"]]
+                                if operations:
+                                    try:
+                                        save_shared_group_operations(self.ledger_path.parent / "similar-group-shares", group, operations)
+                                    except (ExplorerError, OSError) as error:
+                                        data["warning"] = _message(error)
+                finally:
+                    if lock is not None:
+                        os.close(lock)
+            self._send_json(200, data)
+        except ExplorerError as error:
+            self._send_json(error.status, {"error": str(error)})
+        except (OSError, RuntimeError, sqlite3.Error) as error:
+            self._send_json(500, {"error": _message(error)})
+
+    def _handle_dropped_files(self) -> None:
+        """外部からのファイル受信・検索登録・取り消しを処理する。"""
+        url = urlsplit(self.path)
+        query = parse_qs(url.query)
+        try:
+            with ledger_operation():
+                if url.path == "/api/uploads/file":
+                    if self.headers.get_content_type() != "application/octet-stream":
+                        raise ExplorerError("ファイルのデータを読み取れません", 415)
+                    try:
+                        length = int(self.headers.get("Content-Length", "-1"))
+                    except ValueError as error:
+                        raise ExplorerError("ファイルサイズが不正です") from error
+                    self.connection.settimeout(60)
+                    data = save_dropped_file(
+                        self.roots, self.ledger_path, _query_value(query, "destination"), _query_value(query, "name"),
+                        _query_value(query, "batch"), self.rfile, length, track_rag=self.rag_state_path is not None,
+                    )
+                else:
+                    if self.headers.get_content_type() != "application/json":
+                        raise ExplorerError("追加操作をJSONで指定してください", 415)
+                    body = self._read_json()
+                    batch = _drop_batch(body.get("batch"))
+                    if url.path == "/api/uploads/index":
+                        data = index_dropped_files(self.roots, self.ledger_path, self.rag_state_path, batch, body.get("progress_id"))
+                    else:
+                        lock = None
+                        if self.rag_state_path is not None:
+                            lock = rag_job._try_lock(rag_job.lock_path(self.rag_state_path), wait=True)
+                        try:
+                            with _DROP_FILES_LOCK, closing(open_ledger(self.ledger_path)) as connection:
+                                data = undo_dropped_files(self.roots, connection, batch, self.stars_path, self.rag_state_path)
+                        finally:
+                            if lock is not None:
+                                os.close(lock)
+            self._send_json(200, data)
+        except ExplorerError as error:
+            self._send_json(error.status, {"error": str(error)})
+        except (OSError, RuntimeError, sqlite3.Error) as error:
+            self._send_json(500, {"error": _message(error)})
+
     def _handle_group_search(self, *, refresh: bool) -> None:
         """類似グループを検索する。更新時は比較を行わず、指定のファイル行だけを返す。"""
         connection = None
@@ -4992,7 +5965,7 @@ class ExplorerRequestHandler(BaseHTTPRequestHandler):
                 starred, star_error = {}, str(error)
             ticket_id = None if refresh else body.get("comparison_id")
             with _comparison_checkpoint(ticket_id) as check_cancelled:
-                connection = open_ledger(self.ledger_path)
+                connection = open_visible_ledger(self.ledger_path)
                 if refresh:
                     data = similar_group_entries(self.roots, connection, paths, starred)
                 else:
@@ -5027,7 +6000,7 @@ class ExplorerRequestHandler(BaseHTTPRequestHandler):
         starred = starred_paths(stars)
         connection = None
         try:
-            connection = open_ledger(self.ledger_path)
+            connection = open_visible_ledger(self.ledger_path)
             scope = _query_value(query, "scope")
             if path == "/api/search/name":
                 data = search_names(self.roots, connection, _query_value(query, "q"), scope, starred)
@@ -5044,7 +6017,7 @@ class ExplorerRequestHandler(BaseHTTPRequestHandler):
                     if path == "/api/search/content":
                         data = search_contents(
                             self.roots, connection, _query_value(query, "q"), scope, starred, self.rag_state_path,
-                            report_progress=report,
+                            report_progress=report, exact_epub_only=_query_value(query, "epub_exact") == "1",
                         )
                     else:
                         data = search_similar(
@@ -5095,7 +6068,7 @@ class ExplorerRequestHandler(BaseHTTPRequestHandler):
                     uploads.append((name.replace("\\", "/").rsplit("/", 1)[-1], part.get_payload(decode=True) or b""))
             if not isinstance(options, dict):
                 raise ExplorerError("見本検索の設定を読み取れません")
-            with closing(open_ledger(self.ledger_path)) as connection:
+            with closing(open_visible_ledger(self.ledger_path)) as connection:
                 data = search_by_references(
                     self.roots, connection, options, uploads, starred_paths(load_stars(self.stars_path)), self.rag_state_path,
                 )
@@ -5176,12 +6149,12 @@ class ExplorerRequestHandler(BaseHTTPRequestHandler):
         self.end_headers()
         self.wfile.write(body)
 
-    def _serve_thumb(self, virtual_path: str, variant: str = "") -> None:
+    def _serve_thumb(self, virtual_path: str, variant: str = "", *, previewing: str = "") -> None:
         """サムネイルを（なければ作って）返す。URLに更新日時が入るのでブラウザにキャッシュさせる。"""
         connection = None
         try:
             try:
-                connection = open_ledger(self.ledger_path)
+                connection = open_visible_ledger(self.ledger_path, previewing=previewing)
             except (ExplorerError, sqlite3.Error):
                 connection = None  # 台帳がなくてもffprobeで再生時間を調べて作る
             thumb = ensure_thumb(self.roots, virtual_path, connection, variant)
@@ -5200,7 +6173,9 @@ class ExplorerRequestHandler(BaseHTTPRequestHandler):
                 return
         body = thumb.read_bytes()
         self.send_response(200)
-        self.send_header("Content-Type", "image/png" if is_folder else "image/jpeg")
+        content_type = {"png": "image/png", "svg": "image/svg+xml"}.get(thumb.suffix.lstrip("."), "image/jpeg")
+        self.send_header("Content-Type", content_type)
+        self.send_header("X-Content-Type-Options", "nosniff")
         self.send_header("Content-Length", str(len(body)))
         if is_folder:
             self.send_header("ETag", etag)
@@ -5236,6 +6211,12 @@ class ExplorerRequestHandler(BaseHTTPRequestHandler):
         キーがあれば一時フォルダーから直接読む（NASに触らないので速い）。展開が消えていたときだけ
         書庫のパスからNASを確認して展開し直す。
         """
+        path = _query_value(query, "path")
+        if Path(path).suffix.casefold() == ".pdf":
+            source = resolve_target(self.roots, path)
+            body = pdf_comic_page(source, page, _query_value(query, "size"), self.comic_cache_path)
+            self._send_comic_image(body, "image/jpeg")
+            return
         body = None
         key = _query_value(query, "key")
         if key:
@@ -5246,7 +6227,7 @@ class ExplorerRequestHandler(BaseHTTPRequestHandler):
                 except FileNotFoundError:
                     body = None  # 読む直前に古い展開として消された
         if body is None:
-            page_path = comic_page(self.roots, _query_value(query, "path"), page, self.comic_cache_path)
+            page_path = comic_page(self.roots, path, page, self.comic_cache_path)
             body = page_path.read_bytes()
         # 表示用（size=screen）・ページ選択用（size=thumb）は縮小版を返す（拡大時はブラウザが元画像を別に要求する）。
         size = _query_value(query, "size")
@@ -5261,13 +6242,47 @@ class ExplorerRequestHandler(BaseHTTPRequestHandler):
                 except FileNotFoundError:
                     pass  # 読む直前に古い展開として消された場合は元の画像を返す
         content_type, _ = mimetypes.guess_type(page_path.name)
+        self._send_comic_image(body, content_type or "application/octet-stream")
+
+    def _send_comic_image(self, body: bytes, content_type: str) -> None:
+        """コミックビュワーのページ画像を返す。"""
         self.send_response(200)
-        self.send_header("Content-Type", content_type or "application/octet-stream")
+        self.send_header("Content-Type", content_type)
         self.send_header("Content-Length", str(len(body)))
         self.send_header("X-Content-Type-Options", "nosniff")
         self.send_header("Cache-Control", f"private, max-age={THUMB_CACHE_SECONDS}")
         self.end_headers()
         self.wfile.write(body)
+
+    def _serve_ebook_reader(self) -> None:
+        """電子書籍の内容を表示するフレームに、許可したスクリプトだけを読み込ませる。"""
+        nonce = uuid.uuid4().hex
+        body = read_ui_asset("ebook-reader.html").replace(b"__NOOK_NONCE__", nonce.encode("ascii"))
+        self.send_response(200)
+        self.send_header("Content-Type", "text/html; charset=utf-8")
+        self.send_header("Content-Length", str(len(body)))
+        self.send_header("Cache-Control", "no-store")
+        self.send_header("Content-Security-Policy", (
+            f"default-src 'none'; script-src 'nonce-{nonce}'; style-src 'self' 'unsafe-inline' blob: data:; "
+            "img-src blob: data:; font-src blob: data:; media-src blob: data:; frame-src blob:; connect-src blob: data:; "
+            "frame-ancestors 'self'; base-uri 'none'; form-action 'none'"
+        ))
+        self.end_headers()
+        self.wfile.write(body)
+
+    def _check_ebook(self, path: Path) -> None:
+        """電子書籍の拡張子とEPUBの暗号化設定を配信前に確認する。"""
+        suffix = path.suffix.casefold()
+        if not path.is_file() or suffix not in (".epub", ".azw3", ".mobi"):
+            raise ExplorerError("電子書籍として開けない項目です", 404)
+        if suffix == ".epub":
+            from rag.ebook import check_epub_protection
+
+            try:
+                with zipfile.ZipFile(path) as archive:
+                    check_epub_protection(archive)
+            except (OSError, ValueError, SyntaxError, zipfile.BadZipFile) as error:
+                raise ExplorerError(f"EPUBを読み込めません: {_message(error)}", 422) from error
 
     def _serve_file(self, file_path: Path) -> None:
         """ファイルをRange対応で配信する。表示可能な種類はinline、それ以外は添付にする。"""
@@ -5302,6 +6317,9 @@ class ExplorerRequestHandler(BaseHTTPRequestHandler):
         )
         self.send_header("Accept-Ranges", "bytes")
         self.send_header("X-Content-Type-Options", "nosniff")
+        if content_type == "image/svg+xml":
+            # アップロードされたSVGを直接開いても、Nookのオリジンでスクリプトを実行させない。
+            self.send_header("Content-Security-Policy", "sandbox")
         self.send_header("Cache-Control", "no-store")
         if range_header:
             self.send_header("Content-Range", f"bytes {start}-{end}/{file_size}")

@@ -41,6 +41,8 @@ const comicAutoplay = {
 const comicNav = {
   prev: document.getElementById("comic-prev"),
   next: document.getElementById("comic-next"),
+  previousPage: document.getElementById("comic-page-prev"),
+  nextPage: document.getElementById("comic-page-next"),
 };
 
 // 定数: 再生操作で戻す・進める秒数（短い・長い）と、再生／一時停止アイコンの形。
@@ -100,7 +102,7 @@ function viewerKind(entry) {
   const extension = entry.name.includes(".") ? entry.name.split(".").pop().toLowerCase() : "";
   if (VIDEO_EXTENSIONS.includes(extension)) return "video";
   if (IMAGE_COMIC_EXTENSIONS.includes(extension)) return "image";
-  if (COMIC_EXTENSIONS.includes(extension)) return "comic";
+  if (COMIC_EXTENSIONS.includes(extension) || EBOOK_EXTENSIONS.includes(extension) || extension === "pdf") return "comic";
   return "generic";
 }
 
@@ -148,10 +150,12 @@ function updateNavButtons() {
   // 宛先が未指定ならコピー・移動できない。
   // 共有フォルダー（ルート）は削除・リネーム・コピー・移動できず、フォルダーは詳細を出せない。
   const root = Boolean(overlayEntry?.is_root);
-  setSoftDisabled(overlay.copyButton, !state.destination || root);
-  setSoftDisabled(overlay.moveButton, !state.destination || root);
-  overlay.deleteButton.disabled = root;
-  overlay.renameButton.disabled = root;
+  const trash = Boolean(overlayEntry?.trashId);
+  setSoftDisabled(overlay.copyButton, trash || !state.destination || root);
+  setSoftDisabled(overlay.moveButton, trash || !state.destination || root);
+  overlay.deleteButton.disabled = trash || root;
+  overlay.renameButton.disabled = trash || root;
+  overlay.tagButton.disabled = trash;
   overlay.infoButton.disabled = Boolean(overlayEntry?.is_dir);
 }
 
@@ -600,12 +604,14 @@ overlay.autoplayModeButton.addEventListener("click", cycleAutoplayMode);
 comicAutoplay.toggle.addEventListener("click", toggleAutoplay);
 comicAutoplay.mode.addEventListener("click", cycleAutoplayMode);
 // イベント: コミックビュワーの連続再生ボタンを押したら、ボタンの表示を3秒数え直す。
-for (const button of [comicAutoplay.toggle, comicAutoplay.mode, comicNav.prev, comicNav.next]) {
-  button.addEventListener("click", () => showComicControls(comicCardOpen()));
+for (const button of [comicAutoplay.toggle, comicAutoplay.mode, ...Object.values(comicNav)]) {
+  button.addEventListener("click", () => showComicControls());
 }
 // イベント: コミックビュワーの⏮⏭で前・次のコンテンツへ移る。
 comicNav.prev.addEventListener("click", () => moveContent(-1));
 comicNav.next.addEventListener("click", () => moveContent(1));
+comicNav.previousPage.addEventListener("click", () => moveComic(-1));
+comicNav.nextPage.addEventListener("click", () => moveComic(1));
 // 起動時に、保存済みの連続再生の設定をボタンへ反映する。
 updateAutoplayButtons();
 
@@ -617,7 +623,7 @@ function showOverlayMedia(entry, keepTime = 0) {
     return;
   }
   // ブラウザは同じURLの動画を読んだ中身ごと覚えるので、修復などで中身が変わったら別URLにする（大きさ・日時を付ける）。
-  const source = `/api/file?path=${encodeURIComponent(entry.path)}&v=${entry.size}-${entry.mtime}`;
+  const source = itemReadUrl("/api/file", entry, { v: `${entry.size}-${entry.mtime}` });
   overlay.media.querySelector(".generic-view")?.remove();
   if (!isVideoEntry(entry)) {
     const image = document.createElement("img");
@@ -1234,9 +1240,9 @@ overlay.deleteButton.addEventListener("click", async () => {
   if (!entry || entry.operationStatus) return;
   const grouping = state.similarGroups;
   await withControlsPaused(async () => {
-    elements.confirmMessage.textContent = nookText`「${entry.name}」を完全に削除します。元に戻せません。`;
+    elements.confirmMessage.textContent = nookText`「${entry.name}」をゴミ箱に入れます。`;
     elements.confirmList.replaceChildren();
-    if ((await showDialog(elements.confirmDialog)) !== "ok") return;
+    if ((await showDeleteConfirmation(nookText("ゴミ箱に入れる"))) !== "ok") return;
     if (entry.operationStatus) return;
     // 削除前の並びで次の表示先を決めておく。
     const { prev, next } = siblingMedia(entry);
@@ -1322,7 +1328,7 @@ async function showFileInfo(entry) {
   elements.infoBody.replaceChildren(document.createTextNode(nookText("調べています…")));
   const closed = showDialog(elements.infoDialog);
   try {
-    const data = await callApi(`/api/info?path=${encodeURIComponent(entry.path)}`);
+    const data = await callApi(itemReadUrl("/api/info", entry));
     const nodes = [];
     for (const section of data.sections || []) {
       const title = document.createElement("h3");
@@ -1494,7 +1500,9 @@ document.addEventListener("fullscreenchange", () => {
 });
 
 // 定数: コミックビュワーで開く書庫の拡張子。
-const COMIC_EXTENSIONS = ["zip", "rar", "7z"];
+const COMIC_EXTENSIONS = ["zip", "rar", "7z", "cbz", "cbr"];
+// 定数: 本文を電子書籍の表示フレームで開く拡張子。
+const EBOOK_EXTENSIONS = ["epub", "azw3", "mobi"];
 // 定数: 今のページ群の後ろに展開済みで用意しておくページ数（前は2ページ）。
 const COMIC_PRELOAD = 6;
 // 定数: タップエリアの線どうしの最小間隔（px、コンボボックスが収まる大きさ）。
@@ -1591,6 +1599,7 @@ const COMIC_MENU_ITEMS = [
     pressed: () => comicState.spread,
     // 画像は1枚ずつ表示するので見開きは出さない。
     hidden: () => Boolean(comicState.images),
+    disabled: () => Boolean(comicState.ebookFrame && !comicState.ebookToc),
     run: () => toggleComicSpread(),
   },
   {
@@ -1598,16 +1607,34 @@ const COMIC_MENU_ITEMS = [
     label: nookText("横／縦フィット"),
     icon: () => (comicState.fitWidth ? COMIC_ICONS.fitWidth : COMIC_ICONS.fitHeight),
     title: () => (comicState.fitWidth ? nookText("横フィット（縦フィットにする）") : nookText("縦フィット（横フィットにする）")),
+    disabled: () => Boolean(comicState.ebookFrame && !comicState.ebookToc),
     run: () => toggleComicFit(),
   },
   {
     id: "pages",
     label: nookText("ページ選択"),
-    icon: () => COMIC_ICONS.pages,
-    disabled: () => !comicState.count,
+    icon: () => comicState.ebookFrame ? "view_list" : COMIC_ICONS.pages,
+    title: () => nookText(comicState.ebookFrame ? "目次" : "ページ選択"),
+    disabled: () => comicState.ebookFrame ? !comicState.ebookToc?.length : !comicState.count,
     // 画像は1枚ずつ表示するのでページ選択は出さない。
     hidden: () => Boolean(comicState.images),
-    run: () => openComicPicker(),
+    run: () => comicState.ebookFrame ? openEbookToc() : openComicPicker(),
+  },
+  {
+    id: "fontSmaller",
+    label: nookText("文字を小さく"),
+    text: "A−",
+    available: () => Boolean(comicState.ebookFrame),
+    disabled: () => !comicState.ebookResizable,
+    run: () => sendEbookCommand("font", -10),
+  },
+  {
+    id: "fontLarger",
+    label: nookText("文字を大きく"),
+    text: "A+",
+    available: () => Boolean(comicState.ebookFrame),
+    disabled: () => !comicState.ebookResizable,
+    run: () => sendEbookCommand("font", 10),
   },
   {
     id: "tapArea",
@@ -1678,9 +1705,12 @@ const COMIC_MENU_ITEMS = [
   },
 ];
 
+// 定数: ゴミ箱のプレビューではファイル自体を変更する操作を出さない。
+const COMIC_TRASH_EDIT_ITEMS = new Set(["star", "copyTo", "moveTo", "rename", "delete"]);
 // 関数: 使えるメニュー項目を返す。
 function comicMenuItems() {
-  return COMIC_MENU_ITEMS.filter((item) => !item.available || item.available());
+  return COMIC_MENU_ITEMS.filter((item) =>
+    (!comicState.entry?.trashId || !COMIC_TRASH_EDIT_ITEMS.has(item.id)) && (!item.available || item.available()));
 }
 
 // 関数: タップエリアに割り当てられる機能の一覧（なし・次・前・メニュー＋メニュー全項目）を返す。
@@ -1727,7 +1757,7 @@ function loadTapArea(orientation) {
     if (Array.isArray(saved.cells) && saved.cells.length === 9) area.cells = [...saved.cells];
   }
   if (!(area.x1 < area.x2) || !(area.y1 < area.y2)) Object.assign(area, fallback);
-  const known = new Set(tapAreaActions().map((action) => action.id));
+  const known = new Set(["none", "next", "prev", "menu", ...COMIC_MENU_ITEMS.map((item) => item.id)]);
   area.cells = area.cells.map((id, index) => (known.has(id) ? id : fallback.cells[index]));
   area.cells[TAP_AREA_CENTER] = "menu";
   return area;
@@ -1770,15 +1800,15 @@ function comicPageUrl(page, full = false, small = false) {
   // フォルダー内の画像は、元の画像か、サーバーがローカルに作る縮小版（表示用・ページ選択用）。
   if (comicState.images) {
     const image = comicState.images[page];
-    const path = encodeURIComponent(image.path);
-    if (full) return `/api/file?path=${path}&v=${image.mtime}`;
-    return `/api/comic/image?path=${path}&v=${image.mtime}&size=${small ? "thumb" : "screen"}`;
+    if (full) return itemReadUrl("/api/file", image, { v: image.mtime });
+    return itemReadUrl("/api/comic/image", image, { v: image.mtime, size: small ? "thumb" : "screen" });
   }
   const entry = comicState.entry;
-  const key = comicState.key ? `&key=${comicState.key}` : "";
   // 元の画像・表示用の縮小版・ページ選択用の小画像（small）を選ぶ。
-  const size = full ? "" : small ? "&size=thumb" : "&size=screen";
-  return `/api/comic/page?path=${encodeURIComponent(entry.path)}&page=${page}&v=${entry.mtime}${key}${size}`;
+  const options = { page, v: entry.mtime };
+  if (comicState.key) options.key = comicState.key;
+  if (!full) options.size = small ? "thumb" : "screen";
+  return itemReadUrl("/api/comic/page", entry, options);
 }
 
 // 関数: 指定ページから表示するページ番号の一覧（見開きなら最大2枚）を返す。
@@ -1802,8 +1832,13 @@ function comicIcon(name) {
 
 // 定数: PCで動画プレビューと同じ右端の縦一列に置く項目（動画と同じ順: ✖・🗑・✏・★・コピー・移動）。
 const COMIC_DESKTOP_SIDE_IDS = ["close", "delete", "rename", "star", "copyTo", "moveTo", "info"];
+// 定数: 電子書籍の中央操作を上段と下段に分け、文字サイズのボタンを隣に置く。
+const EBOOK_MENU_ROWS = [
+  ["spread", "fit", "pages", "tapArea"],
+  ["fontSmaller", "fontLarger", "fullscreen"],
+];
 // 関数: メニューのボタンを定義から作り直す（アイコン・押下状態を今の状態に合わせる）。
-// PCは動画プレビューと同じ機能を右端の縦一列に置き、残り（前・次の書庫を左端から定義順）は中央カードに入れる。
+// 動画プレビューと同じ機能は右端に置き、閲覧用の操作は中央に入れる。
 function renderComicMenu() {
   const items = comicMenuItems().filter((item) => !item.hidden?.());
   const side = document.createElement("div");
@@ -1820,18 +1855,39 @@ function renderComicMenu() {
   }
   const card = document.createElement("div");
   card.className = "comic-card overlay-fade";
-  // カードの余白をクリックしたら、中央のクリックと同じくアイコンを消す。
+  // ボタン間の余白をクリックしたら、中央のクリックと同じくアイコンを消す。
   card.addEventListener("click", (event) => {
-    if (event.target === card) hideComicControls();
+    if (!event.target.closest("button")) hideComicControls();
   });
-  for (const item of items) {
-    if (!COMIC_DESKTOP_SIDE_IDS.includes(item.id)) card.append(comicMenuButton(item, "overlay-button"));
+  if (comicState.ebookFrame) {
+    for (const ids of EBOOK_MENU_ROWS) {
+      const row = document.createElement("div");
+      row.className = "ebook-menu-row";
+      for (const id of ids) {
+        const item = items.find((candidate) => candidate.id === id);
+        if (item) row.append(comicMenuButton(item, "overlay-button"));
+      }
+      card.append(row);
+    }
+  } else {
+    for (const item of items) {
+      if (!COMIC_DESKTOP_SIDE_IDS.includes(item.id)) card.append(comicMenuButton(item, "overlay-button"));
+    }
   }
   comic.desktop.replaceChildren(side, card, ...(corner.childElementCount ? [corner] : []));
   // ⏮⏭は先頭・末尾で押せなくする（一覧の並びの前後の項目）。
   const { prev, next } = siblingMedia(comicState.entry);
   comicNav.prev.disabled = !prev;
   comicNav.next.disabled = !next;
+  updateComicPageButtons();
+}
+
+// 関数: ページ送りを本文の有無と先頭・末尾に合わせて更新する。
+function updateComicPageButtons() {
+  const { images, count, index, ebookFrame, ebookPageState } = comicState;
+  comicNav.previousPage.hidden = comicNav.nextPage.hidden = Boolean(images);
+  comicNav.previousPage.disabled = ebookFrame ? !ebookPageState?.previous : !count || comicPrevIndex(index) < 0;
+  comicNav.nextPage.disabled = ebookFrame ? !ebookPageState?.next : !count || index + comicGroup(index).length >= count;
 }
 
 // 関数: メニュー項目のボタンを作る。baseClassは配置・見た目のクラス。
@@ -1852,12 +1908,16 @@ function comicMenuButton(item, baseClass) {
   } else {
     button.disabled = disabled;
   }
-  button.append(comicIcon(item.icon()));
+  if (item.text) {
+    button.textContent = item.text;
+    button.classList.add("comic-font-button");
+  } else {
+    button.append(comicIcon(item.icon()));
+  }
   button.addEventListener("click", () => {
     if (isSoftDisabled(button)) return;
     item.run();
-    // 中央カードのボタンはカードを出したまま、右端の縦一列のボタンはカードの表示を変えずに3秒を数え直す。
-    if (comicState.entry && !comicState.editing && !comicState.picking) showComicControls(comicCardOpen());
+    if (comicState.entry && !comicState.editing && !comicState.picking) showComicControls();
   });
   return button;
 }
@@ -1970,6 +2030,10 @@ function clearComicImages() {
 
 // 関数: 次（step=1）・前（step=-1）のページ群へ移る。
 function moveComic(step) {
+  if (comicState.ebookFrame) {
+    sendEbookCommand("turn", step);
+    return;
+  }
   // 画像は1枚ずつ表示し、ページ送りの操作（タップエリア・←→）は前後の項目への移動にする。
   if (comicState.images) {
     moveContent(step);
@@ -1988,8 +2052,14 @@ function moveComic(step) {
 
 // 関数: 見開き・シングルを切り替える。見開きにしたときは今のページから組を作る。
 function toggleComicSpread() {
-  if (comicState.images) return; // 画像は見開きにしない（タップエリアに割り当てていても何もしない）
+  if (comicState.images || (comicState.ebookFrame && !comicState.ebookToc)) return;
   comicState.spread = !comicState.spread;
+  if (comicState.ebookFrame) {
+    layoutEbook();
+    sendEbookCommand("spread", comicState.spread);
+    renderComicMenu();
+    return;
+  }
   if (comicState.spread) comicState.parity = comicState.index % 2;
   renderComic();
 }
@@ -1997,6 +2067,13 @@ function toggleComicSpread() {
 // 関数: 縦フィット（全体表示）・横フィット（幅いっぱい・上下スクロール）を切り替える。
 function toggleComicFit() {
   comicState.fitWidth = !comicState.fitWidth;
+  if (comicState.ebookFrame) {
+    comicState.ebookZoom = 1;
+    layoutEbook();
+    comicState.ebookViewport.scrollTo(0, 0);
+    renderComicMenu();
+    return;
+  }
   renderComic();
 }
 
@@ -2013,11 +2090,9 @@ function toggleComicFullscreen() {
   else requestViewerFullscreen().catch((error) => showStatus(nookText`フルスクリーンにできません: ${nookMessage(error.message)}`, true));
 }
 
-// 関数: ボタンとページ番号を表示し、3秒後に消す。withCardなら中央カードも出す
-// （PCはマウスを動かしたときは右端の縦一列・左上・⏮⏭だけ出し、中央カードはメニューエリアのクリックで出す）。
-function showComicControls(withCard = true) {
+// 関数: 中央メニュー・前後ボタン・ページ番号を同時に表示し、3秒後に消す。
+function showComicControls() {
   comic.root.classList.remove("controls-hidden");
-  if (withCard) comic.root.classList.add("comic-card-open");
   clearTimeout(comicControlsTimer);
   comicControlsTimer = setTimeout(hideComicControls, CONTROLS_HIDE_DELAY);
 }
@@ -2027,16 +2102,14 @@ function hideComicControls() {
   clearTimeout(comicControlsTimer);
   comicControlsTimer = null;
   comic.root.classList.add("controls-hidden");
-  comic.root.classList.remove("comic-card-open");
 }
 
-// 関数: 中央カードを表示中か（スマホは他のボタンと一緒に出すので、ボタンの表示中ならtrue）。
+// 関数: ビュワーの操作ボタンを表示中か。
 function comicCardOpen() {
-  if (IS_TOUCH) return !comic.root.classList.contains("controls-hidden");
-  return comic.root.classList.contains("comic-card-open") && !comic.root.classList.contains("controls-hidden");
+  return !comic.root.classList.contains("controls-hidden");
 }
 
-// 関数: ボタンの表示・非表示を切り替える（「メニュー」エリアのタップ）。PCは中央カードの出し消しで判断する。
+// 関数: ボタンの表示・非表示を切り替える（「メニュー」エリアのタップ）。
 function toggleComicControls() {
   if (comicCardOpen()) hideComicControls();
   else showComicControls();
@@ -2050,6 +2123,7 @@ function isComicZoomed() {
 // 関数: コミックビュワーを表示領域に合わせる（iPhoneのズーム・回転対策、動画の重ね表示と同じ）。
 function fitComic() {
   const viewport = window.visualViewport;
+  if (!viewport && comicState.ebookFrame) layoutEbook();
   // ピンチ拡大中は合わせ直さない（合わせると拡大が打ち消される）。
   if (!viewport || isComicZoomed()) return;
   const style = comic.root.style;
@@ -2057,6 +2131,7 @@ function fitComic() {
   style.top = `${viewport.offsetTop}px`;
   style.width = `${viewport.width}px`;
   style.height = `${viewport.height}px`;
+  if (comicState.ebookFrame) layoutEbook();
   if (comicState.editing) renderTapEditor();
 }
 
@@ -2115,6 +2190,7 @@ let comicTapQuiet = false;
 
 // 関数: 画像を1枚だけのページとして表示する（ページ送りはなく、前後は一覧の並びの項目へ移る）。
 function loadImageComic(entry) {
+  clearEbookFrame();
   Object.assign(comicState, { entry, images: [entry], count: 1, index: 0, parity: 1, key: "" });
   comic.root.classList.remove("comic-loading");
   comic.root.classList.add("comic-images");
@@ -2122,7 +2198,7 @@ function loadImageComic(entry) {
   renderComic();
   // タップエリアの機能で移ったときは、スマホでもメニューを出さない（消えたまま）。
   if (comicTapQuiet && IS_TOUCH) return;
-  if (IS_TOUCH || !comic.root.classList.contains("controls-hidden")) showComicControls(comicCardOpen());
+  if (IS_TOUCH || comicCardOpen()) showComicControls();
 }
 
 // 関数: 画像の並びの中の、表示中の画像の情報を差し替える（リネーム・★の後）。
@@ -2134,12 +2210,15 @@ function replaceComicImage(oldPath, entry) {
 
 // 関数: 書庫を展開して1ページ目を表示する。前後のZIPへ移るときは見開き・フィット・倍率・フルスクリーンを保つ。
 async function loadComic(entry, startPage = 0) {
+  clearEbookFrame();
   // タップエリアの機能で移ったときは、展開中・展開後ともメニューを出さない（「展開中…」だけ出す）。
   const quiet = comicTapQuiet && IS_TOUCH;
   Object.assign(comicState, { entry, images: null, count: 0, index: 0, parity: 1, key: "" });
   comic.stage.replaceChildren();
   clearComicImages();
-  comic.counter.textContent = nookText("展開中…");
+  const extension = entry.name.split(".").pop().toLowerCase();
+  const ebook = EBOOK_EXTENSIONS.includes(extension);
+  comic.counter.textContent = nookText(ebook || extension === "pdf" ? "読み込み中…" : "展開中…");
   // 展開中はアイコンを消していても「展開中…」を見せる。
   comic.root.classList.add("comic-loading");
   comic.root.classList.remove("comic-images");
@@ -2149,9 +2228,14 @@ async function loadComic(entry, startPage = 0) {
     clearTimeout(comicControlsTimer);
   }
   renderComicMenu();
+  if (ebook) {
+    openEbookFrame(entry, startPage);
+    renderComicMenu();
+    return;
+  }
   let data;
   try {
-    data = await callApi(`/api/comic?path=${encodeURIComponent(entry.path)}`);
+    data = await callApi(itemReadUrl("/api/comic", entry));
   } catch (error) {
     if (comicState.entry === entry) {
       comic.root.classList.remove("comic-loading");
@@ -2170,12 +2254,13 @@ async function loadComic(entry, startPage = 0) {
   renderComic();
   if (quiet) return;
   // PCは表示中のときだけ3秒を数え直す（消えているときは出さない）。
-  if (IS_TOUCH || !comic.root.classList.contains("controls-hidden")) showComicControls(comicCardOpen());
+  if (IS_TOUCH || comicCardOpen()) showComicControls();
 }
 
 // switchingはほかのビュワーへ替えるとき（フルスクリーン・一覧の強調はそのまま）。
 function closeComic({ switching = false } = {}) {
   const shownPath = comicState.entry?.path;
+  clearEbookFrame();
   clearTimeout(comicControlsTimer);
   comicControlsTimer = null;
   comic.root.classList.remove("controls-hidden", "comic-loading", "comic-images");
@@ -2198,6 +2283,268 @@ function closeComic({ switching = false } = {}) {
   if (shownPath) highlightEntry(shownPath);
   refreshTopBarHitTest();
 }
+
+// 関数: 電子書籍のフレームを破棄し、読み込み中なら中止する。
+function clearEbookFrame() {
+  comicState.ebookRequest?.abort();
+  comicState.ebookViewport?.remove();
+  comicState.ebookRequest = comicState.ebookFrame = null;
+  comicState.ebookViewport = null;
+  comicState.ebookPointer = null;
+  comicState.ebookCanPan = false;
+  comicState.ebookToc = null;
+  comicState.ebookPageState = null;
+  comicState.ebookCurrent = -1;
+  comicState.ebookResizable = false;
+  comic.root.classList.remove("comic-ebook");
+}
+
+// 定数: 組版に使う1ページの大きさと見開きの綴じ目。
+const EBOOK_PAGE_WIDTH = 680;
+const EBOOK_PAGE_HEIGHT = 960;
+const EBOOK_PAGE_GAP = 18;
+
+// 関数: 組版済みのページを、縦・横フィットと倍率に合わせて表示する。
+function layoutEbook() {
+  const { ebookViewport: viewport, ebookFrame: frame, ebookZoom, spread, fitWidth } = comicState;
+  const width = spread ? EBOOK_PAGE_WIDTH * 2 + EBOOK_PAGE_GAP : EBOOK_PAGE_WIDTH;
+  const height = EBOOK_PAGE_HEIGHT;
+  const wideScale = viewport.clientWidth / width;
+  const baseScale = fitWidth ? wideScale : Math.min(wideScale, viewport.clientHeight / height);
+  const scale = baseScale * ebookZoom;
+  const shownWidth = width * scale;
+  const shownHeight = height * scale;
+  const sheet = frame.parentElement;
+  sheet.style.width = `${shownWidth}px`;
+  sheet.style.height = `${shownHeight}px`;
+  sheet.style.marginTop = `${Math.max(0, (viewport.clientHeight - shownHeight) / 2)}px`;
+  frame.style.width = `${width}px`;
+  frame.style.height = `${height}px`;
+  frame.style.transform = `scale(${scale})`;
+  const canPan = shownWidth > viewport.clientWidth + 1 || shownHeight > viewport.clientHeight + 1;
+  if (comicState.ebookCanPan !== canPan) {
+    comicState.ebookCanPan = canPan;
+    sendEbookCommand("pan", canPan);
+  }
+}
+
+// 関数: 本文と余白のクリックを共通処理し、ドラッグでは表示範囲を移動する。
+function handleEbookPointer(point) {
+  const { ebookViewport: viewport, editing, picking, ebookToc, ebookCanPan } = comicState;
+  if (!viewport || editing || picking || !ebookToc) return;
+  const { type, id, screenX, screenY, clientX, clientY, mouse } = point;
+  if (type === "pointerdown") {
+    comicState.ebookPointer = {
+      id, screenX, screenY, time: performance.now(), moved: false, pan: mouse && ebookCanPan,
+      left: viewport.scrollLeft, top: viewport.scrollTop,
+    };
+    return;
+  }
+  const start = comicState.ebookPointer;
+  if (!start || (id !== start.id && id != null)) return;
+  if (type === "pointercancel") {
+    comicState.ebookPointer = null;
+    return;
+  }
+  const dx = screenX - start.screenX;
+  const dy = screenY - start.screenY;
+  start.moved ||= Math.hypot(dx, dy) >= COMIC_TAP_MOVE_LIMIT;
+  if (start.moved && start.pan) viewport.scrollTo(start.left - dx, start.top - dy);
+  if (type !== "pointerup") return;
+  comicState.ebookPointer = null;
+  if (!start.moved && performance.now() - start.time < COMIC_TAP_MAX_DURATION) {
+    runComicTap(clientX, clientY, mouse);
+  }
+}
+
+// 関数: 通常ホイールは上下移動、修飾操作はカーソル位置を基準に拡大・縮小する。
+function wheelEbook(delta, zoom, x, y) {
+  const { ebookViewport: viewport, ebookFrame: frame } = comicState;
+  if (!delta || !viewport) return;
+  if (!zoom) {
+    viewport.scrollTop += delta;
+    return;
+  }
+  const before = frame.getBoundingClientRect();
+  const fx = (x - before.left) / before.width;
+  const fy = (y - before.top) / before.height;
+  comicState.ebookZoom = Math.max(1, Math.min(COMIC_MAX_SCALE, comicState.ebookZoom * Math.exp(-delta * 0.0015)));
+  layoutEbook();
+  const after = frame.getBoundingClientRect();
+  viewport.scrollLeft += after.left + fx * after.width - x;
+  viewport.scrollTop += after.top + fy * after.height - y;
+}
+
+// 関数: サーバーで形式を確認した電子書籍を表示フレーム用に取得する。
+async function fetchEbookFile(entry, signal) {
+  const url = itemReadUrl("/api/file", entry, { ebook: 1 });
+  const response = await fetch(url, { signal });
+  if (!response.ok) {
+    const { error } = await response.json();
+    throw new Error(error || response.statusText);
+  }
+  return new File([await response.blob()], entry.name);
+}
+
+// 状態: 一覧の描き直しで電子書籍を再読込しないよう、合成済みサムネイルを保持する。
+const ebookGridThumbs = new Map();
+
+// 関数: 読書用と同じ隔離フレームに電子書籍を渡し、本文の見本を受け取る。
+function ebookGridThumbnail(entry, columns) {
+  const key = JSON.stringify([entry.path, entry.mtime, columns, entry.trashId]);
+  if (ebookGridThumbs.has(key)) return ebookGridThumbs.get(key);
+  const preview = new Promise((resolve) => {
+    const request = new AbortController();
+    const frame = document.createElement("iframe");
+    frame.hidden = true;
+    frame.setAttribute("sandbox", "allow-scripts allow-same-origin");
+    frame.src = "/ebook-reader";
+    const finish = (src = "") => {
+      if (request.signal.aborted) return;
+      clearTimeout(timer);
+      request.abort();
+      window.removeEventListener("message", receive);
+      frame.remove();
+      if (!src) ebookGridThumbs.delete(key);
+      resolve(src);
+    };
+    const receive = (event) => {
+      if (event.source !== frame.contentWindow || event.origin !== location.origin) return;
+      if (event.data?.type === "nook-ebook-thumbnail") {
+        const src = event.data.message;
+        finish(typeof src === "string" && src.startsWith("data:image/jpeg;") ? src : "");
+      }
+    };
+    const timer = setTimeout(finish, 20000);
+    window.addEventListener("message", receive);
+    frame.addEventListener("load", async () => {
+      try {
+        const file = await fetchEbookFile(entry, request.signal);
+        frame.contentWindow?.postMessage({ type: "nook-ebook-thumbnail", file, columns }, location.origin);
+      } catch {
+        finish();
+      }
+    }, { once: true });
+    document.body.append(frame);
+  });
+  ebookGridThumbs.set(key, preview);
+  if (ebookGridThumbs.size > 48) ebookGridThumbs.delete(ebookGridThumbs.keys().next().value);
+  return preview;
+}
+
+// 関数: 書籍を取得して、専用の表示フレームに渡す。
+function openEbookFrame(entry, chapter) {
+  const request = new AbortController();
+  const viewport = document.createElement("div");
+  viewport.className = "comic-ebook-viewport";
+  const sheet = document.createElement("div");
+  sheet.className = "comic-ebook-sheet";
+  const frame = document.createElement("iframe");
+  comicState.ebookRequest = request;
+  comicState.ebookFrame = frame;
+  comicState.ebookViewport = viewport;
+  comicState.ebookZoom = 1;
+  frame.className = "comic-ebook-frame";
+  frame.title = entry.name;
+  frame.setAttribute("sandbox", "allow-scripts allow-same-origin");
+  frame.src = "/ebook-reader";
+  frame.addEventListener("load", async () => {
+    try {
+      const file = await fetchEbookFile(entry, request.signal);
+      const page = { width: EBOOK_PAGE_WIDTH, gap: EBOOK_PAGE_GAP };
+      frame.contentWindow?.postMessage({ type: "nook-ebook-load", file, chapter, spread: comicState.spread, page }, location.origin);
+    } catch (error) {
+      if (request.signal.aborted) return;
+      closeComic();
+      showStatus(nookMessage(error.message), true);
+    }
+  }, { once: true });
+  let rightWheelUsed = false;
+  viewport.addEventListener("pointerdown", (event) => {
+    if (event.button === 2) rightWheelUsed = false;
+    if (!event.isPrimary || event.button !== 0) {
+      handleEbookPointer({ type: "pointercancel" });
+      return;
+    }
+    if (event.pointerType === "mouse" && comicState.ebookCanPan) {
+      viewport.setPointerCapture(event.pointerId);
+      event.preventDefault();
+    }
+    handleViewportPointer(event);
+  });
+  // 関数: 本文フレームの外側の余白でも同じタップ領域を使う。
+  const handleViewportPointer = (event) => handleEbookPointer({
+    type: event.type, id: event.pointerId, mouse: event.pointerType === "mouse",
+    screenX: event.screenX, screenY: event.screenY, clientX: event.clientX, clientY: event.clientY,
+  });
+  for (const type of ["pointermove", "pointerup", "pointercancel"]) {
+    viewport.addEventListener(type, handleViewportPointer);
+  }
+  viewport.addEventListener("lostpointercapture", (event) => {
+    handleEbookPointer({ type: "pointercancel", id: event.pointerId });
+  });
+  viewport.addEventListener("wheel", (event) => {
+    if (event.ctrlKey || (event.buttons & 2)) {
+      event.preventDefault();
+      if (event.buttons & 2) rightWheelUsed = true;
+      wheelEbook(wheelPixels(event), true, event.clientX, event.clientY);
+    }
+  }, { passive: false });
+  viewport.addEventListener("contextmenu", (event) => {
+    if (rightWheelUsed) event.preventDefault();
+    rightWheelUsed = false;
+  });
+  comic.root.classList.add("comic-ebook");
+  sheet.append(frame);
+  viewport.append(sheet);
+  comic.root.prepend(viewport);
+  layoutEbook();
+}
+
+// 関数: 現在の電子書籍にページ送り・目次移動・文字サイズ変更を伝える。
+function sendEbookCommand(action, value) {
+  comicState.ebookFrame?.contentWindow?.postMessage({ type: "nook-ebook-command", action, value }, location.origin);
+}
+
+// イベント: 現在表示中の電子書籍からの通知だけを受け取る。
+window.addEventListener("message", (event) => {
+  const frame = comicState.ebookFrame;
+  if (!frame || event.source !== frame.contentWindow || event.origin !== location.origin) return;
+  const { type, message } = event.data ?? {};
+  if (type === "nook-ebook-open") {
+    comicState.ebookToc = message.toc;
+    comicState.ebookResizable = message.resizable;
+    sendEbookCommand("pan", comicState.ebookCanPan);
+    comic.root.classList.remove("comic-loading");
+    renderComicMenu();
+    if (IS_TOUCH || comicCardOpen()) showComicControls();
+    frame.focus();
+  } else if (type === "nook-ebook-progress") {
+    comicState.ebookCurrent = message.chapter;
+    comic.counter.textContent = Number.isFinite(message.fraction) ? `${Math.round(message.fraction * 100)}%` : "";
+  } else if (type === "nook-ebook-page-state") {
+    comicState.ebookPageState = message;
+    updateComicPageButtons();
+  } else if (type === "nook-ebook-gesture") {
+    const rect = frame.getBoundingClientRect();
+    const scale = rect.width / frame.clientWidth;
+    handleEbookPointer({ ...message, clientX: rect.left + message.x * scale, clientY: rect.top + message.y * scale });
+  } else if (type === "nook-ebook-wheel") {
+    if (comicState.editing || comicState.picking) return;
+    const rect = frame.getBoundingClientRect();
+    const scale = rect.width / frame.clientWidth;
+    wheelEbook(message.delta, message.zoom, rect.left + message.x * scale, rect.top + message.y * scale);
+  } else if (type === "nook-ebook-pointer") {
+    if (!comicState.editing && !comicState.picking) showComicControls();
+  } else if (type === "nook-ebook-key") {
+    handleComicKey(message);
+  } else if (type === "nook-ebook-command-error") {
+    showStatus(nookMessage(message), true);
+  } else if (type === "nook-ebook-close" || type === "nook-ebook-error") {
+    closeComic();
+    if (type === "nook-ebook-error") showStatus(nookMessage(message || "電子書籍を開けません"), true);
+  }
+});
 
 // 定数: 慣性で動いているとみなす、最後の移動からの時間（ミリ秒）。
 const COMIC_INERTIA_IDLE = 100;
@@ -2285,15 +2632,13 @@ for (const type of ["gesturestart", "gesturechange", "gestureend"]) {
 
 // 関数: ダイアログ表示中はボタンを自動で消さず、閉じたら表示して数え直す。
 async function withComicControlsPaused(task) {
-  // 中央カードの表示は始める前の状態に戻す（右端の縦一列から操作したときにカードを出さない）。
-  const card = comicCardOpen();
   clearTimeout(comicControlsTimer);
   comicControlsTimer = null;
   comic.root.classList.remove("controls-hidden");
   try {
     return await task();
   } finally {
-    if (comicState.entry && !comicState.editing) showComicControls(card);
+    if (comicState.entry && !comicState.editing) showComicControls();
   }
 }
 
@@ -2362,9 +2707,9 @@ async function deleteComic() {
   if (!entry || entry.operationStatus) return;
   const grouping = state.similarGroups;
   await withComicControlsPaused(async () => {
-    elements.confirmMessage.textContent = nookText`「${entry.name}」を完全に削除します。元に戻せません。`;
+    elements.confirmMessage.textContent = nookText`「${entry.name}」をゴミ箱に入れます。`;
     elements.confirmList.replaceChildren();
-    if ((await showDialog(elements.confirmDialog)) !== "ok") return;
+    if ((await showDeleteConfirmation(nookText("ゴミ箱に入れる"))) !== "ok") return;
     if (entry.operationStatus) return;
     // 削除前の並びで次の表示先を決めておく。
     const { prev, next } = siblingMedia(entry);
@@ -2446,6 +2791,30 @@ function closeComicPicker() {
   comicPickerObserver.disconnect();
   comic.picker.hidden = true;
   comic.pickerList.replaceChildren();
+  comicState.ebookFrame?.focus();
+}
+
+// 関数: コミックのページ選択と同じ画面で、電子書籍の目次を開く。
+function openEbookToc() {
+  if (!comicState.ebookToc?.length) return;
+  comicState.picking = true;
+  hideComicControls();
+  comic.pickerCount.textContent = nookText("目次");
+  const items = comicState.ebookToc.map(({ label, depth }, index) => {
+    const item = document.createElement("button");
+    item.type = "button";
+    item.className = "comic-picker-item comic-ebook-chapter";
+    item.dataset.page = String(index);
+    item.style.paddingInlineStart = `${0.8 + Math.min(depth, 5) * 0.9}rem`;
+    item.textContent = label;
+    item.classList.toggle("current", index === comicState.ebookCurrent);
+    return item;
+  });
+  comic.pickerList.replaceChildren(...items);
+  comic.picker.hidden = false;
+  const current = items[comicState.ebookCurrent] || items[0];
+  current.focus({ preventScroll: true });
+  current.scrollIntoView({ block: "nearest" });
 }
 
 // 関数: 指定ページへ飛ぶ。見開きでは、そのページを含む組の先頭から表示する。
@@ -2459,7 +2828,13 @@ function jumpComicPage(page) {
 // イベント: 小画像のタップでそのページへ飛び、✖で閉じる。
 comic.pickerList.addEventListener("click", (event) => {
   const item = event.target.closest(".comic-picker-item");
-  if (item) jumpComicPage(Number(item.dataset.page));
+  if (!item) return;
+  if (comicState.ebookFrame) {
+    sendEbookCommand("chapter", Number(item.dataset.page));
+    closeComicPicker();
+  } else {
+    jumpComicPage(Number(item.dataset.page));
+  }
 });
 comic.pickerClose.addEventListener("click", closeComicPicker);
 
@@ -2591,6 +2966,7 @@ function openTapEditor() {
   hideComicControls();
   comic.editor.hidden = false;
   renderTapEditor();
+  if (comicState.ebookFrame) comic.editorClose.focus();
 }
 
 // 関数: タップエリア設定を閉じてビュワーへ戻る（変更はその都度保存済み）。
@@ -2599,6 +2975,7 @@ function closeTapEditor() {
   comic.editor.hidden = true;
   comic.editor.querySelectorAll(".tap-line, .tap-cell").forEach((element) => element.remove());
   showComicControls();
+  comicState.ebookFrame?.focus();
 }
 
 // 関数: 線4本と9エリアのコンボボックスを、今の向きの設定で描き直す。
@@ -2710,10 +3087,9 @@ function flushComicPendingTap() {
 }
 
 // 関数: 画面上の位置に割り当てたタップエリアの機能を実行する。
-function runComicTap(clientX, clientY) {
-  // メニュー表示中のタップ（カード・ボタン以外）はメニューを消すだけにする。
-  // PCはマウスを動かすだけで右端の縦一列などが出るので、中央カードを出しているときだけ消すだけにする。
-  if (comicCardOpen()) {
+function runComicTap(clientX, clientY, mouse = false) {
+  // タッチで表示した操作メニューは、本文をタップすると閉じる。
+  if (!mouse && comicCardOpen()) {
     hideComicControls();
     return;
   }
@@ -2771,7 +3147,7 @@ comic.pages.addEventListener(
     if (Math.hypot(event.clientX - start.x, event.clientY - start.y) >= COMIC_TAP_MOVE_LIMIT) return;
     if (performance.now() - start.time >= COMIC_TAP_MAX_DURATION) return;
     if (event.pointerType === "mouse") {
-      runComicTap(event.clientX, event.clientY);
+      runComicTap(event.clientX, event.clientY, true);
       return;
     }
     // タッチは直後のtouchendで実行する（画像がまだ画面にあるうちにclickの合成を止めるため）。
@@ -2810,11 +3186,10 @@ comic.pages.addEventListener(
 // イベント: clickではタップを処理しない（pointerup・touchendで処理済み）。
 comic.pages.addEventListener("click", () => {});
 
-// イベント: PCはマウスを動かしたら右端の縦一列・左上・⏮⏭を出して3秒を数え直す（動画プレビューと同じ）。
-// 中央カードの表示は変えない（メニューエリアのクリックで出す）。設定・ページ選択の表示中は除く。
+// イベント: ドラッグ以外のマウス移動で全操作を表示する。
 comic.root.addEventListener("pointermove", (event) => {
-  if (!comicState.entry || comicState.editing || comicState.picking || event.pointerType !== "mouse") return;
-  showComicControls(false);
+  if (!comicState.entry || comicState.editing || comicState.picking || event.pointerType !== "mouse" || event.buttons) return;
+  showComicControls();
 });
 
 // イベント: マウスの戻る・進むボタンで、書庫は前・次のページ、画像は前・次のコンテンツへ移る（ブラウザの戻る・進むは止める）。
@@ -2892,20 +3267,21 @@ comic.pages.addEventListener(
 
 // イベント: PCのキー操作（動画プレビューに合わせる）。Shift＋←→・Shift＋A/Dで前・次のコンテンツ、
 // 書庫の←→・A/Dはページ送り（右綴じなので←・Aで次）、画像の←→・A/Dは前・次のコンテンツ（←・Aで前）、Escで閉じる（設定中は設定を閉じる）。
-document.addEventListener("keydown", (event) => {
+function handleComicKey(event) {
   if (!comicState.entry || document.querySelector("dialog[open]") || !elements.destMenu.hidden) return;
   if (event.key === "Escape") {
-    event.preventDefault();
+    event.preventDefault?.();
     if (comicState.picking) closeComicPicker();
     else if (comicState.editing) closeTapEditor();
     else closeComic();
     return;
   }
   if (comicState.editing || comicState.picking) return;
-  const step = overlayKeyStep(event);
+  const step = event.step ?? overlayKeyStep(event);
   if (!step) return;
-  event.preventDefault();
+  event.preventDefault?.();
   if (event.shiftKey || comicState.images) moveContent(step);
   else moveComic(-step);
-});
+}
+document.addEventListener("keydown", handleComicKey);
 

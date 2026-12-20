@@ -31,7 +31,8 @@ KIND_BY_SUFFIX = {
     **{suffix: "image" for suffix in (".jpg", ".jpeg", ".png", ".gif", ".webp", ".bmp")},
     **{suffix: "video" for suffix in (".mp4", ".mov", ".mkv", ".avi", ".webm")},
     ".pdf": "pdf",
-    **{suffix: "archive" for suffix in (".zip", ".rar", ".7z")},
+    **{suffix: "archive" for suffix in (".zip", ".rar", ".7z", ".cbz", ".cbr")},
+    ".epub": "ebook",
 }
 # 定数: 書庫の中の画像以外（TXT・PDF・動画）も登録する書庫の拡張子（旧RAGと同じ範囲）。
 MEMBER_ARCHIVE_SUFFIXES = {".zip", ".rar"}
@@ -128,6 +129,21 @@ def _single_points(path: Path, kind: str, content_id: str, embedder, member: str
                    {"chunk_index": index, "text": chunk[:TEXT_EXCERPT], **extra})
             for index, (chunk, vector) in enumerate(zip(chunks, vectors, strict=True))
         ]
+    if kind == "ebook":
+        from rag.ebook import epub_chapters
+
+        points = []
+        for chapter, text in epub_chapters(path):
+            chunks = chunk_text(text)
+            if not chunks:
+                continue
+            vectors = embedder.embed_texts(chunks)
+            points.extend(
+                _point(content_id, "ebook_chapter", f"{chapter}:{index}", vector,
+                       {"chapter": chapter, "text": chunk[:TEXT_EXCERPT]})
+                for index, (chunk, vector) in enumerate(zip(chunks, vectors, strict=True))
+            )
+        return points
     if kind == "image":
         vector = embedder.embed_images([path])[0]
         return [_point(content_id, "image", f"{prefix}image", vector, extra)]
@@ -257,6 +273,7 @@ def run_index(
     include_unregistered: bool = False,
     only_paths: set[str] | None = None,
     report_stage: Callable[[str, str], None] | None = None,
+    purge_orphans: bool = True,
 ) -> dict:
     """台帳との差分を登録し、集計を返す。"""
     from .embedder import get_embedder
@@ -307,7 +324,7 @@ def run_index(
                             revisions.pop(path, None)
                         done += 1
                     # どこからも参照されない内容のポイントを消す。
-                    orphans = rag_state.orphan_contents(connection)
+                    orphans = rag_state.orphan_contents(connection) if purge_orphans else []
                     if orphans:
                         if report_stage is not None:
                             report_stage("indexing", "")

@@ -137,13 +137,13 @@
   padding: 0;
   border: none;
   border-radius: 50%;
-  background: transparent;
+  background: var(--overlay-button-bg);
   color: #fff;
   cursor: pointer;
 }
 
 .overlay-bar-button:hover {
-  background: rgba(255, 255, 255, 0.15);
+  background: rgba(0, 0, 0, 0.8);
 }
 
 .overlay-bar-button .overlay-icon {
@@ -192,13 +192,6 @@
     height: 30px;
   }
 
-  /* コミックの中央カードは画面の上下左右中央（⏮⏭と同じ高さ）に置き、⏮⏭の間に収まる幅（最大224px＝ボタン4個）にする。
-     ボタンが増えたら折り返して上下に伸び、中央のまま。 */
-  .media-overlay .comic-card {
-    top: 50%;
-    max-width: 224px;
-    transform: translate(-50%, -50%);
-  }
 }
 
 /* 横持ちなど高さが足りない画面は、右の縦列の間隔を詰めてiボタンと重ならないようにする。 */
@@ -258,7 +251,8 @@
   height: 56px;
   padding: 0;
   border: none;
-  background: transparent;
+  border-radius: 50%;
+  background: var(--overlay-button-bg);
   color: #fff;
   cursor: pointer;
   filter: drop-shadow(0 0 3px rgba(0, 0, 0, 0.6));

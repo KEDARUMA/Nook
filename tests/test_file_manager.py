@@ -416,7 +416,7 @@ class ExplorerTests(unittest.TestCase):
 
     def test_partial_copy_keeps_ledger_in_sync(self):
         """フォルダーのコピーが途中で失敗しても、複製できたファイルは台帳に入る。"""
-        original_copytree = explorer.shutil.copytree
+        original_copytree = explorer._copy_tree_lenient
 
         def failing_copytree(source, target, *args, **kwargs):
             """1ファイルだけ複製して失敗するコピーの代替。"""
@@ -424,8 +424,8 @@ class ExplorerTests(unittest.TestCase):
             (Path(target) / "photo.jpg").write_bytes(b"jpg")
             raise explorer.shutil.Error([("x", "y", "copy failed")])
 
-        explorer.shutil.copytree = failing_copytree
-        self.addCleanup(setattr, explorer.shutil, "copytree", original_copytree)
+        explorer._copy_tree_lenient = failing_copytree
+        self.addCleanup(setattr, explorer, "_copy_tree_lenient", original_copytree)
         results = explorer.paste_entries(self.roots, self.connection, ["0/sub"], "1")
         self.assertFalse(results[0]["ok"])
         self.assertIn(str(self.share_b / "sub" / "photo.jpg"), self.paths("files"))
@@ -477,6 +477,167 @@ class ExplorerTests(unittest.TestCase):
         """同じフォルダーへの貼り付けは別名の複製になる。"""
         results = explorer.paste_entries(self.roots, self.connection, ["0/sub"], "0")
         self.assertEqual(results[0]["name"], "sub (2)")
+
+    def test_dropped_files_undo_only_unchanged_files_from_same_batch(self):
+        """同名の元ファイルと、追加後に編集したファイルを残して取り消す。"""
+        batch = "a" * 32
+        self.prepare_stars()
+        state_path = self.ledger_path.with_name("rag.sqlite3")
+        for name, data in (("memo.txt", b"drop"), ("edited.txt", b"first")):
+            explorer.save_dropped_file(
+                self.roots, self.ledger_path, "0", name, batch, io.BytesIO(data), len(data), track_rag=True,
+            )
+        added = self.share_a / "memo (2).txt"
+        edited = self.share_a / "edited.txt"
+        with explorer.closing(explorer.rag_state.connect(state_path)) as rag:
+            for path in (added, edited, self.share_a / "memo.txt"):
+                info = path.stat()
+                rag.execute("INSERT INTO files VALUES (?, ?, ?, ?)", (str(path), "example", info.st_size, info.st_mtime_ns))
+            rag.commit()
+        edited.write_bytes(b"changed")
+        result = explorer.undo_dropped_files(self.roots, self.connection, batch, self.stars_path, state_path)
+        outcomes = {item["path"]: item["ok"] for item in result["results"]}
+        self.assertEqual(outcomes, {"0/edited.txt": False, "0/memo (2).txt": True})
+        self.assertEqual(result["remaining"], 1)
+        self.assertEqual((self.share_a / "memo.txt").read_bytes(), b"memo")
+        self.assertEqual(edited.read_bytes(), b"changed")
+        self.assertFalse(added.exists())
+        self.assertNotIn(str(added), self.paths("files"))
+        self.assertNotIn(str(added), self.paths("rag_pending"))
+        with explorer.closing(explorer.rag_state.connect(state_path)) as rag:
+            self.assertEqual({row[0] for row in rag.execute("SELECT path FROM files")}, {
+                str(self.share_a / "memo.txt"), str(edited),
+            })
+
+    def test_interrupted_external_drop_does_not_publish_partial_file(self):
+        """受信が途中で終わったファイルを共有フォルダーや台帳に公開しない。"""
+        with self.assertRaises(explorer.ExplorerError):
+            explorer.save_dropped_file(
+                self.roots, self.ledger_path, "0", "partial.txt", "a" * 32,
+                io.BytesIO(b"short"), 100, track_rag=True,
+            )
+        self.assertFalse((self.share_a / "partial.txt").exists())
+        self.assertNotIn(str(self.share_a / "partial.txt"), self.paths("files"))
+        self.assertEqual(list((self.share_a / ".thumb").iterdir()), [])
+
+    def test_external_drop_indexes_only_paths_from_requested_batch(self):
+        """登録対象を指定バッチの対応ファイルに絞り、別の追加や既存ベクトルを扱わない。"""
+        from file_manager.content_search import indexer
+
+        for name, batch in (("added.txt", "a" * 32), ("unsupported.bin", "a" * 32), ("other.txt", "b" * 32)):
+            explorer.save_dropped_file(
+                self.roots, self.ledger_path, "0", name, batch, io.BytesIO(b""), 0, track_rag=True,
+            )
+        state_path = self.ledger_path.with_name("rag.sqlite3")
+        with patch.object(indexer, "run_index", return_value={"errors": []}) as run:
+            result = explorer.index_dropped_files(self.roots, self.ledger_path, state_path, "a" * 32, None)
+        self.assertEqual(run.call_args.kwargs["only_paths"], {str(self.share_a / "added.txt")})
+        self.assertTrue(run.call_args.kwargs["pending_only"])
+        self.assertFalse(run.call_args.kwargs["purge_orphans"])
+        self.assertEqual(result["added"], 2)
+        self.assertEqual(result["unsupported"], 1)
+        self.assertEqual(result["errors"][0]["path"], "0/added.txt")
+
+    def test_trash_hides_folder_without_deleting_file_or_vector_until_undo(self):
+        """削除マークを付けたフォルダーの実体と登録済みパスを残して、一覧と検索から隠す。"""
+        self.prepare_stars()
+        batch = "c" * 32
+        state_path = self.ledger_path.with_name("rag.sqlite3")
+        photo = self.share_a / "sub" / "photo.jpg"
+        info = photo.stat()
+        with explorer.closing(explorer.rag_state.connect(state_path)) as rag:
+            rag.execute("INSERT INTO files VALUES (?, ?, ?, ?)", (str(photo), "old-vector", info.st_size, info.st_mtime_ns))
+            rag.commit()
+        self.assertTrue(explorer.mark_trash(self.roots, self.connection, ["0/sub"], batch)[0]["ok"])
+        self.assertTrue(photo.is_file())
+        self.assertIn(str(photo), self.paths("files"))
+        trash, = explorer.trash_entries(self.roots, self.connection)
+        self.assertEqual((trash["name"], trash["location"], trash["is_dir"], trash["size"]), ("sub", "0", True, None))
+        with explorer.closing(explorer.open_visible_ledger(self.ledger_path)) as visible:
+            self.assertNotIn("sub", [item["name"] for item in explorer.list_directory(self.roots, visible, "0")["entries"]])
+            self.assertEqual(explorer.search_names(self.roots, visible, "photo", "", {})["entries"], [])
+        undone = explorer.undo_file_action(self.roots, self.connection, batch, "delete", self.stars_path, state_path)
+        self.assertTrue(undone["results"][0]["ok"])
+        with explorer.closing(explorer.open_visible_ledger(self.ledger_path)) as visible:
+            self.assertEqual([item["path"] for item in explorer.search_names(self.roots, visible, "photo", "", {})["entries"]],
+                             ["0/sub/photo.jpg"])
+        with explorer.closing(explorer.rag_state.connect(state_path)) as rag:
+            self.assertEqual(rag.execute("SELECT content_id FROM files WHERE path = ?", (str(photo),)).fetchone(), ("old-vector",))
+
+    def test_empty_trash_deletes_only_confirmed_unchanged_items(self):
+        """確認後に増えたマークを残し、外部から編集されたファイルも保持する。"""
+        self.prepare_stars()
+        sub = self.share_a / "sub"
+        other = self.share_a / "later.txt"
+        other.write_bytes(b"later")
+        explorer.mark_trash(self.roots, self.connection, ["0/sub", "0/memo.txt"], "c" * 32)
+        confirmed = [item["id"] for item in explorer.trash_entries(self.roots, self.connection)]
+        explorer.mark_trash(self.roots, self.connection, ["0/later.txt"], "d" * 32)
+        (self.share_a / "memo.txt").write_bytes(b"changed outside Nook")
+        results = explorer.empty_trash(self.roots, self.connection, confirmed, self.stars_path, None, None)
+        self.assertEqual({item["path"]: item["ok"] for item in results}, {"0/sub": True, "0/memo.txt": False})
+        self.assertFalse(sub.exists())
+        self.assertTrue(other.exists())
+        self.assertTrue((self.share_a / "memo.txt").exists())
+
+    def test_trash_preview_and_restore_are_scoped_to_selected_marks(self):
+        """ゴミ箱のIDは別の項目のプレビューに使えず、選択した項目だけを復元する。"""
+        batch = "c" * 32
+        paths = ["0/sub/photo.jpg", "0/memo.txt"]
+        self.assertTrue(all(item["ok"] for item in explorer.mark_trash(self.roots, self.connection, paths, batch)))
+        marks = {item["path"]: item["id"] for item in explorer.trash_entries(self.roots, self.connection)}
+        with self.assertRaises(explorer.ExplorerError):
+            explorer._require_visible(self.roots, self.connection, paths[0])
+        with self.assertRaises(explorer.ExplorerError):
+            explorer._require_trash_preview(self.roots, self.connection, paths[0], marks[paths[1]])
+        self.assertEqual(explorer._require_trash_preview(self.roots, self.connection, paths[0], marks[paths[0]]),
+                         str(self.share_a / "sub" / "photo.jpg"))
+        result = explorer.restore_trash(self.roots, self.connection, [marks[paths[0]]])
+        self.assertEqual(result["results"], [{"id": marks[paths[0]], "path": paths[0], "ok": True}])
+        self.assertEqual(result["cleared_batches"], [])
+        self.assertEqual([item["path"] for item in explorer.trash_entries(self.roots, self.connection)], [paths[1]])
+        explorer._require_visible(self.roots, self.connection, paths[0])
+        with self.assertRaises(explorer.ExplorerError):
+            explorer._require_trash_preview(self.roots, self.connection, paths[0], marks[paths[0]])
+        result = explorer.restore_trash(self.roots, self.connection, [marks[paths[1]]])
+        self.assertEqual(result["cleared_batches"], [batch])
+
+    def test_undo_copy_and_move_preserve_edited_copies_and_original_name_conflicts(self):
+        """編集済みコピーと移動元にできた別ファイルを、取り消しで上書き・削除しない。"""
+        self.prepare_stars()
+        batch = "c" * 32
+        result = explorer.paste_entries(self.roots, self.connection, ["0/memo.txt", "0/sub"], "1")
+        explorer._record_transfer_undo(self.roots, self.connection, batch, "copy", "1", result)
+        (self.share_b / "sub" / "deep" / "clip.mp4").write_bytes(b"edited")
+        undone = explorer.undo_file_action(self.roots, self.connection, batch, "copy", self.stars_path, None)
+        self.assertFalse((self.share_b / "memo.txt").exists())
+        self.assertTrue((self.share_a / "memo.txt").exists())
+        self.assertEqual(undone["remaining"], 1)
+
+        batch = "d" * 32
+        result = explorer.move_entries(self.roots, self.connection, ["0/memo.txt"], "1")
+        explorer._record_transfer_undo(self.roots, self.connection, batch, "move", "1", result)
+        (self.share_a / "memo.txt").write_bytes(b"conflict")
+        undone = explorer.undo_file_action(self.roots, self.connection, batch, "move", self.stars_path, None)
+        self.assertEqual(undone["remaining"], 1)
+        self.assertEqual((self.share_a / "memo.txt").read_bytes(), b"conflict")
+        (self.share_a / "memo.txt").unlink()
+        undone = explorer.undo_file_action(self.roots, self.connection, batch, "move", self.stars_path, None)
+        self.assertEqual(undone["remaining"], 0)
+        self.assertEqual((self.share_a / "memo.txt").read_bytes(), b"memo")
+
+    def test_copy_omits_trash_and_move_carries_marks(self):
+        """削除済みの子は複製から除外し、元フォルダーを移動した場合はマークも移す。"""
+        explorer.mark_trash(self.roots, self.connection, ["0/sub/photo.jpg"], "c" * 32)
+        copied = explorer.paste_entries(self.roots, self.connection, ["0/sub"], "1")
+        self.assertTrue(copied[0]["ok"])
+        self.assertFalse((self.share_b / "sub" / "photo.jpg").exists())
+        moved = explorer.move_entries(self.roots, self.connection, ["0/sub"], "1")
+        self.assertTrue(moved[0]["ok"])
+        self.assertTrue((self.share_b / "sub (2)" / "photo.jpg").exists())
+        self.assertEqual([item["path"] for item in explorer.trash_entries(self.roots, self.connection)], [
+            "1/sub (2)/photo.jpg",
+        ])
 
     def test_rename_updates_ledger(self):
         """リネームは台帳のパスも置き換え、同名・不正名・共有フォルダーは拒否する。"""
@@ -1440,6 +1601,90 @@ class ExplorerTests(unittest.TestCase):
             explorer.comic_page_by_key(cache, directory.name, 0)
         shutil.rmtree(directory)
         self.assertIsNone(explorer.comic_page_by_key(cache, directory.name, 0))
+
+    def test_cbz_uses_zip_page_order(self):
+        """CBZはZIPのコミックと同じ順序で開ける。"""
+        source = self.share_a / "comic.cbz"
+        with zipfile.ZipFile(source, "w") as archive:
+            archive.writestr("10.jpg", b"ten")
+            archive.writestr("2.jpg", b"two")
+        cache = self.share_a.parent / "comics"
+
+        self.assertEqual(explorer.archive_first_image(source), b"two")
+        self.assertEqual(explorer.comic_page(self.roots, "0/comic.cbz", 0, cache).read_bytes(), b"two")
+
+    def test_pdf_comic_renders_only_the_requested_page(self):
+        """PDFのページ数取得では画像を作らず、指定したページだけキャッシュする。"""
+        from PIL import Image
+
+        source = self.share_a / "book.pdf"
+        cache = self.share_a.parent / "comics"
+        with Image.new("RGB", (80, 100), "white") as first, Image.new("RGB", (80, 150), "black") as second:
+            first.save(source, save_all=True, append_images=[second])
+
+        self.assertEqual(explorer.pdf_comic_info(source), 2)
+        self.assertFalse(cache.exists())
+        page = explorer.pdf_comic_page(source, 1, "screen", cache)
+        with Image.open(io.BytesIO(page)) as image:
+            self.assertGreater(image.height, image.width)
+            self.assertEqual(image.getpixel((20, 20)), (0, 0, 0))
+        self.assertEqual(len(list(cache.rglob("*.jpg"))), 1)
+        self.assertEqual(explorer.pdf_comic_page(source, 1, "screen", cache), page)
+        with self.assertRaises(explorer.ExplorerError):
+            explorer.pdf_comic_page(source, 2, "screen", cache)
+
+    def test_document_thumbs_show_first_page_or_excerpt(self):
+        """PDFは先頭ページを、表紙のないEPUBは書名と本文をサムネイルにする。"""
+        from PIL import Image
+
+        with Image.new("RGB", (100, 150), "white") as image:
+            image.save(self.share_a / "book.pdf")
+        pdf = explorer.ensure_thumb(self.roots, "0/book.pdf", variant="grid2")
+        with Image.open(pdf) as image:
+            self.assertEqual(image.format, "JPEG")
+            self.assertGreater(image.height, image.width)
+
+        source = self.share_a / "book.epub"
+        with zipfile.ZipFile(source, "w") as archive:
+            archive.writestr("META-INF/container.xml", '<container><rootfile full-path="book.opf"/></container>')
+            archive.writestr("book.opf", """
+                <package><metadata><title>銀河 &amp; 星</title></metadata>
+                  <manifest><item id="a" href="a.xhtml" media-type="application/xhtml+xml"/></manifest>
+                  <spine><itemref idref="a"/></spine></package>
+            """)
+            archive.writestr("a.xhtml", "<html><body>夜汽車の本文</body></html>")
+        epub = explorer.ensure_thumb(self.roots, "0/book.epub", variant="grid2")
+        self.assertEqual(epub.suffix, ".svg")
+        self.assertIn("銀河 &amp; 星", epub.read_text(encoding="utf-8"))
+        self.assertIn("夜汽車の本文", epub.read_text(encoding="utf-8"))
+        self.assertEqual(explorer.ensure_thumb(self.roots, "0/book.epub", variant="grid2"), epub)
+
+    def test_pdf_grid_thumbs_sample_different_pages(self):
+        """PDFの2×2と3×3で、同じ表紙を使わず全体から別々のページを選ぶ。"""
+        from PIL import Image
+
+        source = self.share_a / "book.pdf"
+        pages = [Image.new("RGB", (80, 100), (index * 20,) * 3) for index in range(12)]
+        try:
+            pages[0].save(source, save_all=True, append_images=pages[1:])
+        finally:
+            for page in pages:
+                page.close()
+        old = explorer.thumb_path(source, "grid3")
+        old.parent.mkdir()
+        old.write_bytes(b"old cover")
+
+        for columns, expected in ((2, [0, 60, 120, 180]), (3, [0, 20, 40, 80, 100, 120, 160, 180, 200])):
+            with self.subTest(columns=columns):
+                preview = explorer.ensure_thumb(self.roots, "0/book.pdf", variant=f"grid{columns}")
+                self.assertNotEqual(preview, old)
+                with Image.open(preview) as image:
+                    width, height = image.width // columns, image.height // columns
+                    values = [
+                        image.getpixel((column * width + width // 2, row * height + height // 2))[0]
+                        for row in range(columns) for column in range(columns)
+                    ]
+                self.assertEqual(values, expected)
 
     def test_comic_screen_page(self):
         """大きいページは長辺1600pxの縮小版を展開フォルダー内に作って使い回し、小さいページは元の画像を使う。"""

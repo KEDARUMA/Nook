@@ -1,6 +1,7 @@
 /* 一覧の上に重ねる動画・画像の全画面表示（PC・スマホ共通）。 */
 /* 位置・サイズはJSが表示領域（visualViewport）に合わせて上書きする。 */
 .media-overlay {
+  --overlay-button-bg: rgba(0, 0, 0, 0.65);
   position: fixed;
   top: 0;
   left: 0;
@@ -72,7 +73,7 @@
   padding: 0;
   border: none;
   border-radius: 50%;
-  background: rgba(0, 0, 0, 0.55);
+  background: var(--overlay-button-bg, rgba(0, 0, 0, 0.65));
   color: #fff;
 }
 

@@ -72,7 +72,6 @@ const elements = {
   folderPickerRoot: document.getElementById("folder-picker-root"),
   searchTabs: document.getElementById("search-tabs"),
   searchResultStatus: document.getElementById("search-result-status"),
-  searchResultSpinner: document.getElementById("search-result-spinner"),
   searchResultMessage: document.getElementById("search-result-message"),
   repairBatchButton: document.getElementById("repair-batch-button"),
   splitBatchButton: document.getElementById("split-batch-button"),
@@ -112,6 +111,8 @@ function isSearchMode(mode = state.mode) {
 
 // 定数: 全ファイル一覧を表すURLのハッシュ。
 const ALL_HASH = "#all";
+// 定数: ゴミ箱をファイル一覧に表示するURLのハッシュ。
+const TRASH_HASH = "#trash";
 // 定数: ★の段階の上限（null＝なし、0＝★、1〜10＝数字）。
 const MAX_STAR_LEVEL = 10;
 // 定数: ★と排他的な検索の見本マーク。
@@ -187,7 +188,6 @@ const state = {
   nameEntries: [],
   contentEntries: [],
   contentStatus: "done",
-  contentProgress: null,
   nameSearchFailed: false,
   nameTruncated: false,
   // 検索結果で列見出しの並べ替えを使ったか（使うまでは内容をスコア順に並べる）。
@@ -221,8 +221,14 @@ let activeComparison = null;
 const COMPARISON_PROGRESS_INTERVAL = 500;
 // 定数: ファイル操作や内容検索の進捗を問い合わせる間隔。
 const REQUEST_PROGRESS_INTERVAL = 500;
+// 関数: HTTPのLAN接続でも使える乱数で処理IDを作る。
+function newOperationId() {
+  return Array.from(crypto.getRandomValues(new Uint32Array(4)), (value) => value.toString(16).padStart(8, "0")).join("");
+}
 // 定数: 操作ごとの対象パス配列のキー。
-const FILE_OPERATION_PATH_KEYS = new Map([["/api/delete", "paths"], ["/api/paste", "sources"], ["/api/move", "sources"]]);
+const FILE_OPERATION_PATH_KEYS = new Map([
+  ["/api/delete", "paths"], ["/api/paste", "sources"], ["/api/move", "sources"], ["/api/trash/empty", "ids"],
+]);
 
 // 定数: 件数を取得できないAPI通信でも、中央に何を処理しているかを出す。
 const API_PROGRESS_LABELS = {
@@ -231,6 +237,8 @@ const API_PROGRESS_LABELS = {
   "/api/info": nookText("ファイルの詳細を読み込み中"), "/api/stars": nookText("★を確認中"),
   "/api/comic": nookText("プレビューを読み込み中"), "/api/comic/page": nookText("ページを読み込み中"),
   "/api/delete": nookText("ファイルを削除中"), "/api/paste": nookText("ファイルをコピー中"), "/api/move": nookText("ファイルを移動中"),
+  "/api/trash/empty": nookText("ゴミ箱を空にしています"), "/api/undo": nookText("ファイル操作を取り消し中"),
+  "/api/trash/restore": nookText("復元中"),
   "/api/rename": nookText("名前を変更中"), "/api/mkdir": nookText("フォルダーを追加中"), "/api/open-windows": nookText("エクスプローラーで開く準備中"),
   "/api/search/name": nookText("ファイル名を検索中"), "/api/search/shared-groups": nookText("類似グループを読み込み中"),
   "/api/search/shared-results": nookText("検索結果を読み込み中"), "/api/thumb/detail": nookText("ファイル情報を確認中"),
@@ -253,7 +261,7 @@ function renderBusyProgress() {
   const status = activeComparison ? comparisonProgressLabel(activeComparison) : labels.join("・");
   const message = status || nookText("読み込み中");
   const counts = activeComparison ? [] : requests.flatMap(({ label, progress }) => {
-    if (!progress) return [];
+    if (!Number.isFinite(progress?.total) || progress.total <= 0 || !Number.isFinite(progress.done)) return [];
     const { done, total } = progress;
     const count = `${done}/${total}(${Math.floor(done * 100 / total)}%)`;
     return [requests.length > 1 ? `${label} ${count}` : count];
@@ -403,6 +411,7 @@ function isSimilarGroupsHash(hash = location.hash) {
 
 // 関数: URLのハッシュを表示モードと仮想パスへ戻す。検索ではpathにハッシュ全体（表示の識別用）を入れる。
 function parseHash() {
+  if (location.hash === TRASH_HASH) return { mode: "trash", path: TRASH_HASH };
   if (location.hash.startsWith(TAGS_HASH)) {
     return { mode: "tags", path: location.hash, tagFilters: activeTagFilters(), tagScope: activeTagScope() };
   }
@@ -468,12 +477,12 @@ function watchProgress(url, update) {
 // 関数: API呼び出し。エラー応答は例外にする。
 async function callApi(url, body, { background = false } = {}) {
   const path = url.split("?", 1)[0];
+  const group = state.similarGroups?.id;
   const targets = body?.[FILE_OPERATION_PATH_KEYS.get(path)];
   const progress = !background && Array.isArray(targets) && targets.length ? { done: 0, total: targets.length } : null;
   const busy = { label: API_PROGRESS_LABELS[path] ?? nookText("読み込み中"), progress };
   // HTTPのLAN接続でも利用できる乱数で、処理ごとのIDを作る。
-  const progressId = progress && Array.from(crypto.getRandomValues(new Uint32Array(4)),
-    (value) => value.toString(16).padStart(8, "0")).join("");
+  const progressId = progress && newOperationId();
   if (progressId) body = { ...body, progress_id: progressId };
   const options = body
     ? { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(body) }
@@ -497,6 +506,7 @@ async function callApi(url, body, { background = false } = {}) {
     endBusy?.();
   }
   if (!response.ok) throw new Error(nookMessage(data.error) || nookText`通信エラー (${response.status})`);
+  if (data.undo) rememberUndo({ ...data.undo, group });
   return data;
 }
 
@@ -606,7 +616,7 @@ const KIND_ICON_NAMES = {
 const KIND_BY_EXTENSION = {
   ...Object.fromEntries(["mp4", "mov", "mkv", "avi", "webm"].map((item) => [item, "video"])),
   ...Object.fromEntries(["jpg", "jpeg", "png", "gif", "webp", "bmp"].map((item) => [item, "image"])),
-  ...Object.fromEntries(["zip", "rar", "7z"].map((item) => [item, "archive"])),
+  ...Object.fromEntries(["zip", "rar", "7z", "cbz", "cbr"].map((item) => [item, "archive"])),
   pdf: "pdf",
   txt: "text",
 };
@@ -640,26 +650,38 @@ function fileTypeIcon(entry, className) {
   return image;
 }
 
-// 関数: 動画・画像のサムネイル画像を作る（画面に入ってから読み込む）。それ以外はnull。
-function thumbImage(entry, { standalone = false } = {}) {
+// 関数: ゴミ箱の項目を読み取る場合だけ、削除マークのIDをプレビューURLに添える。
+function itemReadUrl(endpoint, entry, options = {}) {
+  const params = new URLSearchParams({ path: entry.path, ...options });
+  if (entry.trashId) params.set("trash", entry.trashId);
+  return `${endpoint}?${params}`;
+}
+
+// 関数: 一覧用サムネイルを作る。ドラッグ中は表示位置に関係なく読み込む。
+function thumbImage(entry, { standalone = false, eager = false } = {}) {
   const kind = entryKind(entry);
   const extension = entry.name.split(".").pop().toLowerCase();
-  const gridVariant = currentViewMode().variant;
-  const variant = standalone ? "grid3" : gridVariant || (kind === "video" || kind === "archive" ? listThumbVariant() : "");
-  // 動画・画像と、中の最初の画像を使うZIP・RAR・7zが対象。グリッドではフォルダー（共有フォルダーは除く）も中身を並べた画像にする。
+  const gridVariant = currentViewMode().variant || (eager && entry.is_dir ? "grid2" : "");
+  const ebook = EBOOK_EXTENSIONS.includes(extension);
+  const canTile = ebook || ["video", "archive", "pdf"].includes(kind);
+  const variant = standalone ? "grid3" : gridVariant || (canTile ? listThumbVariant() : "");
+  // 動画・画像・書庫・PDF・電子書籍が対象。グリッドではフォルダーにも中身を並べる。
   const folderTile = entry.is_dir && Boolean(gridVariant) && !entry.is_root;
-  if (!folderTile && kind !== "video" && kind !== "image" && !COMIC_EXTENSIONS.includes(extension)) return null;
+  if (!folderTile && kind !== "video" && kind !== "image" && kind !== "pdf"
+      && !COMIC_EXTENSIONS.includes(extension) && !ebook) return null;
   const image = document.createElement("img");
   image.className = "thumb";
-  image.loading = "lazy";
+  image.loading = eager ? "eager" : "lazy";
   image.decoding = "async";
   image.alt = "";
   // 更新日時をURLに含め、ファイルが変わったときだけ読み直させる。読み込みは見えてから順番に行う。
-  const url =
-    `/api/thumb?path=${encodeURIComponent(entry.path)}&v=${entry.mtime}` + (variant ? `&variant=${variant}` : "");
-  if (standalone) image.src = url;
+  const url = itemReadUrl("/api/thumb", entry, { v: entry.mtime, ...(variant ? { variant } : {}) });
+  image.dataset.src = kind === "pdf" && variant ? `${url}&pages=1` : url;
+  if (ebook && variant && !entry.is_dir) {
+    image.ebookThumbnail = { entry, columns: variant === "grid2" ? 2 : 3 };
+  }
+  if (standalone || eager) loadThumbSource(image);
   else {
-    image.dataset.src = url;
     thumbObserver.observe(image);
   }
   return image;
@@ -668,6 +690,14 @@ function thumbImage(entry, { standalone = false } = {}) {
 // 状態: 読み込み待ちのサムネイルと、読み込み中の数。
 const thumbQueue = new Set();
 let thumbActive = 0;
+
+// 関数: 電子書籍のグリッドを生成し、作れない場合は通常のサムネイルを読む。
+async function loadThumbSource(image, disconnected) {
+  const grid = image.ebookThumbnail;
+  const src = grid ? await ebookGridThumbnail(grid.entry, grid.columns) : "";
+  if (disconnected && !image.isConnected) disconnected();
+  else image.src = src || image.dataset.src;
+}
 
 // 関数: 待ちのサムネイルを同時THUMB_CONCURRENCY件まで読み込む。
 function pumpThumbs() {
@@ -693,7 +723,7 @@ function pumpThumbs() {
       },
       { once: true },
     );
-    image.src = image.dataset.src;
+    loadThumbSource(image, done);
     thumbObserver.unobserve(image);
   }
 }
@@ -811,15 +841,16 @@ function sortValue(entry, key) {
 }
 
 // 関数: フォルダーを先、ファイルを後にして指定列で並べ替える。
-// 検索結果は、列見出しで並べ替えるまでファイル名一致を今の並べ替えで先頭に、内容一致をスコア順で後に並べる。
+// 検索結果は、列見出しで並べ替えるまで本文一致、ファイル名一致、類似度の順に並べる。
 function sortedEntries() {
   if (state.similarGroups !== null) return state.entries;
   if (isSearchMode() && !state.searchSorted) {
-    const byName = sortEntries(state.entries.filter((entry) => entry.match === "name"));
+    const exact = state.entries.filter((entry) => entry.hit?.exact);
+    const byName = sortEntries(state.entries.filter((entry) => entry.match === "name" && !entry.hit?.exact));
     const byScore = state.entries
-      .filter((entry) => entry.match !== "name")
+      .filter((entry) => entry.match !== "name" && !entry.hit?.exact)
       .sort((left, right) => (right.score || 0) - (left.score || 0));
-    return [...byName, ...byScore];
+    return [...exact, ...byName, ...byScore];
   }
   return sortEntries(state.entries);
 }
@@ -848,7 +879,9 @@ function renderBreadcrumb() {
     return;
   }
   const crumbs = [{ label: nookText("ルート"), path: "" }];
-  if (state.mode === "stars") {
+  if (state.mode === "trash") {
+    crumbs.push({ label: nookText("ゴミ箱"), hash: TRASH_HASH });
+  } else if (state.mode === "stars") {
     crumbs.push({ label: nookText`${starLevelText(state.starLevel)}一覧`, hash: state.path });
   } else if (state.mode === "tags") {
     const names = activeTagFilters().map((id) => tagCatalog.get(id)?.name || id).join(" ＋ ");
@@ -880,6 +913,14 @@ function renderBreadcrumb() {
     link.textContent = crumb.label;
     elements.breadcrumb.append(link);
   });
+  if (state.mode === "trash" && state.entries.length) {
+    const empty = document.createElement("button");
+    empty.type = "button";
+    empty.className = "tool-button trash-empty-action";
+    empty.textContent = nookText("ゴミ箱を空にする");
+    empty.addEventListener("click", () => openTrash(true));
+    elements.breadcrumb.append(empty);
+  }
   // スマホで階層が深いときも、今いる場所が見えるよう右端へ寄せる。
   elements.breadcrumb.scrollLeft = elements.breadcrumb.scrollWidth * (nookLanguage === "ar" ? -1 : 1);
 }
@@ -1095,8 +1136,10 @@ const moreObserver = new IntersectionObserver(
 // 関数: 1行分の要素を作る。
 function buildRow(entry) {
   {
+    const readOnly = Boolean(entry.operationStatus);
     const row = document.createElement("tr");
     row.dataset.path = entry.path;
+    if (drag?.sourcePaths.has(entry.path)) row.classList.add("drag-source");
     row.classList.toggle("checked", state.checked.has(entry.path));
     row.classList.toggle("highlight", entry.path === state.highlight);
     row.classList.toggle("destination", entry.path === state.destination);
@@ -1116,7 +1159,7 @@ function buildRow(entry) {
     // チェック欄のどこを押しても開かず、チェックの切り替えにする。
     checkCell.addEventListener("click", (event) => {
       event.stopPropagation();
-      if (!entry.operationStatus && event.target !== checkbox) {
+      if (!readOnly && event.target !== checkbox) {
         checkbox.checked = !checkbox.checked;
         state.anchor = entry.path;
         toggleChecked(entry.path, checkbox.checked);
@@ -1125,10 +1168,13 @@ function buildRow(entry) {
 
     const nameCell = document.createElement("td");
     nameCell.className = "col-name";
-    nameCell.title = entry.name;
+    const bookTitle = isSearchMode() && entry.hit?.title;
+    row.classList.toggle("ebook-result", Boolean(bookTitle || entry.hit?.exact));
+    row.classList.toggle("ebook-exact", Boolean(entry.hit?.exact));
+    nameCell.title = bookTitle ? `${bookTitle} (${entry.name})` : entry.name;
     const nameLine = document.createElement("div");
     nameLine.className = "name-line";
-    nameLine.append(kindIcon(entry), ...highlightedName(entry));
+    nameLine.append(kindIcon(entry), ...(bookTitle ? [document.createTextNode(bookTitle)] : highlightedName(entry)));
     nameCell.append(nameLine);
     const similarResult = state.similarGroups !== null || state.mode === "similar";
     const listView = currentViewMode().id === "list";
@@ -1138,7 +1184,7 @@ function buildRow(entry) {
         nameCell.append(subLine("sub-line similar-location", displayLocation(folder)));
       }
       if (state.similarGroups === null && entry.hit) nameCell.append(subLine("sub-line hit-line", hitLabel(entry)));
-    } else if (["stars", "tags", "all"].includes(state.mode) && entry.location) {
+    } else if (["stars", "tags", "all", "trash"].includes(state.mode) && entry.location) {
       nameCell.append(subLine("sub-line", displayLocation(entry.location)));
     } else if (isSearchMode() && entry.location !== undefined) {
       nameCell.append(subLine("sub-line", searchLocation(entry.location)));
@@ -1152,14 +1198,13 @@ function buildRow(entry) {
     const sizeCell = cell("col-size", formatSize(entry.size));
     const thumbCell = document.createElement("td");
     thumbCell.className = "col-thumb";
-    const thumb = entry.operationStatus ? null : thumbImage(entry);
+    const thumb = readOnly ? null : thumbImage(entry);
     if (thumb) thumbCell.append(thumb);
     else row.classList.add("no-thumb");
     const showThumbDetails = listView || similarResult;
     if (thumb && showThumbDetails && ["video", "archive"].includes(entryKind(entry))) {
-      const query = new URLSearchParams({ path: entry.path, v: entry.mtime, size: entry.size });
       thumbCell.classList.add("thumb-detail-cell");
-      thumbCell.dataset.detailUrl = `/api/thumb/detail?${query}`;
+      thumbCell.dataset.detailUrl = itemReadUrl("/api/thumb/detail", entry, { v: entry.mtime, size: entry.size });
       thumbDetailObserver.observe(thumbCell);
     }
     // グリッドでサムネイルだけだと種類がわからないので、ファイルには右下に小さな種類アイコンを重ねる。
@@ -1181,16 +1226,16 @@ function buildRow(entry) {
     menuCell.append(menuButton);
 
     row.append(checkCell, nameCell, fileTagCell(entry, !listView), modifiedCell, kindCell, sizeCell, thumbCell, menuCell);
-    if (entry.operationStatus) disableProcessedRow(row, entry.operationStatus);
+    if (readOnly) disableProcessedRow(row, entry.operationStatus);
     // スマホはタップで開く。PCはクリックで選択し、ダブルクリックで開く（Windowsのエクスプローラーと同じ）。
     row.addEventListener("click", (event) => {
-      if (entry.operationStatus) return;
+      if (readOnly) return;
       if (IS_TOUCH) openEntry(entry);
       else selectByClick(entry, event);
     });
     row.addEventListener("dblclick", (event) => {
       // ★・□・︙の連打では開かない。
-      if (entry.operationStatus || IS_TOUCH || event.target.closest("input, button, a, td.col-check")) return;
+      if (readOnly || IS_TOUCH || event.target.closest("input, button, a, td.col-check")) return;
       openEntry(entry);
     });
     return row;
@@ -1201,11 +1246,11 @@ function buildRow(entry) {
 function disableProcessedRow(row, status) {
   delete row.dataset.path;
   row.classList.remove("checked", "highlight", "destination");
-  row.classList.add("processed");
+  if (status) row.classList.add("processed");
   row.setAttribute("aria-disabled", "true");
   row.querySelectorAll("input, button").forEach((control) => { control.disabled = true; });
   row.querySelector("input").checked = false;
-  row.querySelector(".col-name").append(subLine("sub-line operation-status", nookText(status)));
+  if (status) row.querySelector(".col-name").append(subLine("sub-line operation-status", nookText(status)));
   const thumb = row.querySelector(".thumb");
   if (thumb) {
     thumbQueue.delete(thumb);
@@ -1258,12 +1303,15 @@ function formatTime(seconds) {
 // 関数: 内容一致の補足（一致度と、一致した位置）を作る。
 function hitLabel(entry) {
   const hit = entry.hit || {};
-  const parts = [nookText`一致 ${Math.round((entry.score || 0) * 100)}%`];
+  const parts = [hit.exact ? nookText("本文一致") : nookText`一致 ${Math.round((entry.score || 0) * 100)}%`];
+  if (hit.chapter_title) parts.push(hit.chapter_title);
   if (hit.member) parts.push(nookText`書庫内: ${hit.member}`);
   if (hit.type === "video_frame" && typeof hit.time === "number") parts.push(formatTime(hit.time));
   if (hit.type === "comic_page" && typeof hit.page === "number") parts.push(nookText`${hit.page + 1}/${hit.page_count}ページ`);
   if (hit.type === "pdf_page" && typeof hit.page === "number") parts.push(nookText`${hit.page}/${hit.page_count}ページ`);
-  if (hit.type === "text" && hit.text) parts.push(hit.text.replace(/\s+/g, " ").slice(0, 80));
+  if (["text", "ebook_chapter"].includes(hit.type) && hit.text) {
+    parts.push(hit.exact ? hit.text : hit.text.replace(/\s+/g, " ").slice(0, 80));
+  }
   return parts.join("　");
 }
 
@@ -1287,15 +1335,16 @@ function cell(className, text) {
 // 関数: ツールバーとすべて選択の状態を更新する。
 function updateToolbar() {
   const checkedEntries = state.entries.filter((entry) => state.checked.has(entry.path));
+  const trash = state.mode === "trash";
   const selectableCount = state.entries.length - (state.similarGroups?.processed.size ?? 0);
   const hasRootChecked = checkedEntries.some((entry) => entry.is_root);
   // 宛先が未指定のときはコピー・移動できない。共有フォルダー自体は移動できない。
   // コピー・移動は長押し・右クリック（宛先の履歴）を受けるため disabled にせず、薄く見せるだけにする。
-  setSoftDisabled(elements.copyButton, checkedEntries.length === 0 || !state.destination);
-  setSoftDisabled(elements.moveButton, checkedEntries.length === 0 || !state.destination || hasRootChecked);
+  setSoftDisabled(elements.copyButton, trash || checkedEntries.length === 0 || !state.destination);
+  setSoftDisabled(elements.moveButton, trash || checkedEntries.length === 0 || !state.destination || hasRootChecked);
   // 共有フォルダー自体は削除できない。
   // 削除ボタンは長押し（今のフォルダーの削除）を受けるため disabled にせず、薄く見せるだけにする。
-  setSoftDisabled(elements.deleteButton, checkedEntries.length === 0 || hasRootChecked);
+  setSoftDisabled(elements.deleteButton, trash || checkedEntries.length === 0 || hasRootChecked);
   // ルート階層と★一覧は宛先にできない。今のフォルダーが宛先なら押された状態（もう一度押すと解除）。
   const isDestinationHere = state.mode === "folder" && Boolean(state.path) && state.path === state.destination;
   // 旗は長押し（宛先の履歴）を受けるため disabled にせず、薄く見せるだけにする。
@@ -1367,6 +1416,10 @@ function selectByClick(entry, event) {
 function openEntry(entry) {
   const hit = !entry.is_dir && entry.hit && !entry.hit.member ? entry.hit : {};
   if (entry.is_dir) {
+    if (entry.trashId) {
+      openOverlay(entry);
+      return;
+    }
     if (entry.is_root && !entry.available) {
       showStatus(nookText`${entry.name} は利用できません`, true);
       return;
@@ -1387,14 +1440,14 @@ function openEntry(entry) {
     openOverlay(entry, startTime);
     return;
   }
-  // 書庫はコミックビュワーで開く。
-  if (COMIC_EXTENSIONS.includes(extension)) {
-    openComic(entry, hit.type === "comic_page" && typeof hit.page === "number" ? hit.page : 0);
+  // 書庫・PDF・電子書籍はコミックビュワーで、一致したページや章から開く。
+  if (COMIC_EXTENSIONS.includes(extension) || EBOOK_EXTENSIONS.includes(extension) || extension === "pdf") {
+    const position = { comic_page: hit.page, pdf_page: hit.page - 1, ebook_chapter: hit.chapter }[hit.type];
+    openComic(entry, position > 0 ? position : 0);
     return;
   }
-  // それ以外はファイルそのものを新しいタブで開く（PDFは一致したページへ）。
-  const page = hit.type === "pdf_page" && typeof hit.page === "number" ? `#page=${hit.page}` : "";
-  window.open(`/api/file?path=${encodeURIComponent(entry.path)}${page}`, "_blank", "noopener");
+  // それ以外はファイルそのものを新しいタブで開く。
+  window.open(itemReadUrl("/api/file", entry), "_blank", "noopener");
 }
 
 // 定数: コミックビュワーでフォルダー内の画像として開く拡張子。
@@ -1619,7 +1672,11 @@ async function loadView({ background = false } = {}) {
       shared = await read(`/api/search/shared-results?${new URLSearchParams({ id: sharedSearchId })}`);
       if (shared.mode !== mode) throw new Error(nookText("検索結果の共有URLが不正です"));
       data = { entries: shared.nameEntries, truncated: shared.nameTruncated, path };
-    } else if (mode === "tags") data = { ...(await refreshTags(tagFilters, null, tagScope)), path };
+    } else if (mode === "trash") {
+      const { entries } = await read("/api/trash");
+      data = { path, entries: entries.map((entry) => ({ ...entry, trashId: entry.id })) };
+    }
+    else if (mode === "tags") data = { ...(await refreshTags(tagFilters, null, tagScope)), path };
     else if (mode === "stars") data = { ...(await read(`/api/stars?level=${starLevel}`)), path };
     else if (mode === "all") {
       const query = allScope ? `?${new URLSearchParams({ scope: allScope })}` : "";
@@ -1659,7 +1716,6 @@ async function loadView({ background = false } = {}) {
       state.nameSearchFailed = Boolean(shared?.nameSearchFailed);
       state.contentEntries = shared?.contentEntries ?? [];
       state.contentStatus = shared?.contentStatus ?? "loading";
-      state.contentProgress = null;
       if (shared && changedView) restoreSearchPresentation(hash, shared);
       state.entries = searchTabEntries();
     } else {
@@ -1687,7 +1743,6 @@ async function loadView({ background = false } = {}) {
       state.contentEntries = [];
       // ファイル名検索に失敗しても、内容検索は続ける。
       state.contentStatus = sharedSearchId === null ? "loading" : "error";
-      state.contentProgress = null;
     }
     showStatus(nookMessage(error.message), true);
   }
@@ -1799,9 +1854,28 @@ async function loadContentResults() {
   contentSearchRequest = controller;
   const isCurrent = () => !signal.aborted && token === state.searchToken && state.path === viewPath
     && location.hash === viewPath && state.similarGroups === null;
+  const searchLabel = nookText("検索中…");
+  const busy = { label: searchLabel, progress: null };
+  const endBusy = beginBusy(busy);
+  const stages = {
+    model: nookText("モデルを読み込み中"), embedding: nookText("エンベディング中"), vectors: nookText("ベクトル読込中"),
+    scope: nookText("対象を集計中"), compare: nookText("比較中"), finish: nookText("結果整理中"),
+  };
   let stopProgress;
   let data = null;
   let errorMessage = "";
+  if (textSearch) {
+    // 本文に同じ一文があれば、意味検索のモデルを待たずに表示する。
+    const exactParams = new URLSearchParams({ q, scope, epub_exact: "1" });
+    fetch(`/api/search/content?${exactParams}`, { signal })
+      .then((response) => response.ok ? response.json() : null)
+      .then((exact) => {
+        if (!isCurrent() || state.contentStatus !== "loading" || !exact?.entries?.length) return;
+        state.contentEntries = exact.entries;
+        refreshSearchEntries();
+      })
+      .catch(() => {});
+  }
   try {
     // 進捗IDが取れない場合も、結果を取得して表示する。
     const ticket = await fetch("/api/comparisons/start-with-progress", {
@@ -1812,8 +1886,9 @@ async function loadContentResults() {
       params.set("progress_id", ticket.id);
       stopProgress = watchProgress(`/api/comparisons/status?${new URLSearchParams({ id: ticket.id })}`, (progress) => {
         if (!isCurrent()) return;
-        state.contentProgress = progress;
-        renderSearchResultStatus();
+        busy.label = stages[progress.stage] ?? searchLabel;
+        busy.progress = progress;
+        renderBusyProgress();
       });
     }
     const response = await fetch(`${endpoint}?${params}`, { signal });
@@ -1824,6 +1899,7 @@ async function loadContentResults() {
     errorMessage = nookMessage(error.message) || nookText("内容検索に失敗しました");
   } finally {
     stopProgress?.();
+    endBusy();
     if (contentSearchRequest === controller) contentSearchRequest = null;
   }
   if (!isCurrent()) return false;
@@ -1838,25 +1914,19 @@ async function loadContentResults() {
   return true;
 }
 
-// 関数: 検索中・失敗・0件を結果欄に残し、進捗はスピナーから確認できるようにする。
+// 関数: 検索終了後に失敗または0件を結果欄に表示する。
 function renderSearchResultStatus() {
   const search = isSearchMode() && state.similarGroups === null;
   const loading = search && state.contentStatus === "loading";
   const contentFailed = search && state.contentStatus === "error" && state.searchTab !== "name";
   const nameFailed = search && state.nameSearchFailed && state.searchTab !== "content";
   const empty = search && state.entries.length === 0;
-  const message = loading ? nookText("検索中…")
+  const message = loading ? ""
     : contentFailed || nameFailed ? nookText("検索に失敗しました")
-      : empty ? nookText("一致する項目はありません") : "";
+      : empty ? nookText("一致する項目はありません")
+        : state.mode === "trash" && !state.entries.length ? nookText("ゴミ箱は空です") : "";
   elements.searchResultStatus.hidden = !message;
-  elements.searchResultSpinner.parentElement.hidden = !loading;
   if (elements.searchResultMessage.textContent !== message) elements.searchResultMessage.textContent = message;
-  const labels = {
-    model: nookText("モデルを読み込み中"), embedding: nookText("エンベディング中"), vectors: nookText("ベクトル読込中"),
-    scope: nookText("対象を集計中"), compare: nookText("比較中"), finish: nookText("結果整理中"),
-  };
-  const progress = state.contentProgress;
-  setSpinnerLabel(elements.searchResultSpinner, loading ? progressLabel(labels[progress?.stage] ?? message, progress) : "");
 }
 
 // 関数: タブ・結果の変化を一覧へ反映する（描いた行数は保つ）。
@@ -1967,6 +2037,7 @@ const TRANSFER_MODES = {
 // 関数: 項目を宛先へコピー・移動する。確認モーダルで選んでから実行し、成功した項目の結果一覧を返す（中止はnull）。
 // destinationを渡すと宛先の代わりにそこへ送る（ドラッグ＆ドロップ。宛先の設定は変えない）。
 async function transferEntries(paths, mode, destination = state.destination) {
+  if (state.mode === "trash") return null;
   const { label, api } = TRANSFER_MODES[mode];
   const grouping = state.similarGroups;
   if (grouping) paths = paths.filter((path) => !grouping.processed.has(path));
@@ -2010,12 +2081,12 @@ async function transferEntries(paths, mode, destination = state.destination) {
   }
 }
 
-// 関数: 確認ダイアログを出し、OKなら完全削除する。
+// 関数: 確認ダイアログを出し、OKならゴミ箱に入れる。
 async function deleteEntries(paths) {
   const grouping = state.similarGroups;
   if (grouping) paths = paths.filter((path) => !grouping.processed.has(path));
   if (!paths.length) return;
-  elements.confirmMessage.textContent = nookText`${paths.length}件を完全に削除します。元に戻せません。`;
+  elements.confirmMessage.textContent = nookText`${paths.length}件をゴミ箱に入れます。`;
   elements.confirmList.replaceChildren(
     ...paths.map((path) => {
       const item = document.createElement("li");
@@ -2023,7 +2094,7 @@ async function deleteEntries(paths) {
       return item;
     }),
   );
-  const answer = await showDialog(elements.confirmDialog);
+  const answer = await showDeleteConfirmation(nookText("ゴミ箱に入れる"));
   if (answer !== "ok") return;
   if (grouping) paths = paths.filter((path) => !grouping.processed.has(path));
   if (!paths.length) return;
@@ -2039,6 +2110,12 @@ async function deleteEntries(paths) {
   } catch (error) {
     showStatus(nookMessage(error.message), true);
   }
+}
+
+// 関数: 削除確認の実行ボタンを、行おうとしている操作の文言に合わせる。
+function showDeleteConfirmation(label) {
+  elements.confirmDialog.querySelector('button[value="ok"]').textContent = label;
+  return showDialog(elements.confirmDialog);
 }
 
 // 関数: 名前変更ダイアログを出してリネームする。
@@ -2101,6 +2178,11 @@ elements.renameInput.addEventListener("keydown", (event) => {
 
 // 関数: ︙メニューを開く。画面外にはみ出さない位置へ出す。
 function openRowMenu(entry, anchor) {
+  if (entry.trashId) {
+    const rect = anchor.getBoundingClientRect();
+    openDestMenu([{ label: nookText("復元"), run: () => restoreTrashSelection(entry) }], rect.left, rect.bottom);
+    return;
+  }
   state.menuEntry = entry;
   const isRoot = Boolean(entry.is_root);
   elements.rowMenu.querySelector('[data-action="delete"]').disabled = isRoot;
@@ -2295,20 +2377,21 @@ const OPEN_COMIC_QUERY = "comic";
 
 // 関数: ファイルマネージャーのビュワー（コミックビュワー・動画プレビュー）で開く種類か。
 function opensInViewer(entry) {
-  const extension = entry.name.split(".").pop().toLowerCase();
-  return [IMAGE_COMIC_EXTENSIONS, PREVIEW_EXTENSIONS, COMIC_EXTENSIONS].some((list) => list.includes(extension));
+  return viewerKind(entry) !== "generic";
 }
 
 // 関数: 項目を新しいタブで開く。フォルダーはそのフォルダー、画像・動画・書庫は所在フォルダー＋ビュワー、他はファイル本体。
 function openEntryInNewTab(entry) {
   let url;
-  if (entry.is_dir) {
+  if (entry.trashId && (entry.is_dir || opensInViewer(entry))) {
+    url = `/?${new URLSearchParams({ [OPEN_ENTRY_QUERY]: entry.path })}${TRASH_HASH}`;
+  } else if (entry.is_dir) {
     url = `/${pathToHash(entry.path)}`;
   } else if (opensInViewer(entry)) {
     const parent = entry.path.includes("/") ? entry.path.slice(0, entry.path.lastIndexOf("/")) : "";
     url = `/?${new URLSearchParams({ [OPEN_ENTRY_QUERY]: entry.path })}${pathToHash(parent)}`;
   } else {
-    url = `/api/file?path=${encodeURIComponent(entry.path)}`;
+    url = itemReadUrl("/api/file", entry);
   }
   window.open(url, "_blank", "noopener");
 }
@@ -2344,7 +2427,7 @@ function openComicFromQuery() {
   history.replaceState(history.state, "", `${location.pathname}${search ? `?${search}` : ""}${location.hash}`);
   loadView().then(() => {
     const entry = state.entries.find((item) => item.path === path);
-    if (entry && opensInViewer(entry)) openEntry(entry);
+    if (entry && (entry.trashId || opensInViewer(entry))) openEntry(entry);
     else if (state.mode === "folder") highlightEntry(path);
   });
   return true;
@@ -2712,8 +2795,8 @@ elements.searchForm.addEventListener("submit", async (event) => {
   const request = new AbortController();
   referenceRequest = request;
   elements.searchSubmit.disabled = true;
-  elements.searchProgress.hidden = false;
-  elements.searchProgress.textContent = nookText("見本を使って検索中…");
+  elements.searchProgress.hidden = true;
+  const endBusy = beginBusy({ label: nookText("見本を使って検索中…"), progress: null });
   try {
     const response = await fetch("/api/search/references", { method: "POST", body: form, signal: request.signal });
     const data = await response.json();
@@ -2737,8 +2820,12 @@ elements.searchForm.addEventListener("submit", async (event) => {
     elements.searchDialog.close();
     navigateSearch(hash);
   } catch (error) {
-    if (!request.signal.aborted) elements.searchProgress.textContent = nookMessage(error.message);
+    if (!request.signal.aborted) {
+      elements.searchProgress.textContent = nookMessage(error.message);
+      elements.searchProgress.hidden = false;
+    }
   } finally {
+    endBusy();
     if (referenceRequest === request) {
       referenceRequest = null;
       elements.searchSubmit.disabled = false;
@@ -2978,6 +3065,7 @@ function checkedLabel(checked, text) {
 
 // 関数: コピー・移動の長押し・右クリックのメニュー。先頭の「フォルダーから選ぶ」でツリーのモーダルを開き、続けて宛先の履歴を出す。
 function openTransferDestinations(anchor, mode, afterChosen) {
+  if (state.mode === "trash") return;
   const title = mode === "move" ? nookText("移動先を選ぶ") : nookText("コピー先を選ぶ");
   openDestinationHistory(anchor, afterChosen, [
     {
@@ -3010,11 +3098,11 @@ async function deleteFolder(path, onlyCurrent = false) {
     showStatus(nookText("共有フォルダー自体は削除できません"), true);
     return;
   }
-  elements.confirmMessage.textContent = nookText`フォルダー「${lastName(path)}」を中身ごと完全に削除します。元に戻せません。`;
+  elements.confirmMessage.textContent = nookText`フォルダー「${lastName(path)}」をゴミ箱に入れます。`;
   const item = document.createElement("li");
   item.textContent = displayPath(path);
   elements.confirmList.replaceChildren(item);
-  const answer = await showDialog(elements.confirmDialog);
+  const answer = await showDeleteConfirmation(nookText("ゴミ箱に入れる"));
   if (answer !== "ok") return;
   if (onlyCurrent && (state.mode !== "folder" || state.path !== path)) return;
   showStatus(nookText("削除中…"));
@@ -3040,11 +3128,79 @@ async function deleteFolder(path, onlyCurrent = false) {
   }
 }
 
-// イベント: 削除の長押し（スマホ）・右クリック（PC）で今いるフォルダーを削除する（薄いときも動く）。
-attachSecondaryPress(elements.deleteButton, () => deleteCurrentFolder());
-// イベント: 普通のクリックは選択項目の削除（薄いときは何もしない）。
-elements.deleteButton.addEventListener("click", () => {
+// 関数: 確認した時点のゴミ箱だけを完全削除する。
+async function emptyTrash(entries) {
+  if (!entries.length) {
+    showStatus(nookText("ゴミ箱は空です"));
+    return;
+  }
+  elements.confirmMessage.textContent = nookText`ゴミ箱の${entries.length}件を完全に削除します。元に戻せません。`;
+  elements.confirmList.replaceChildren(...entries.map((entry) => {
+    const row = document.createElement("li");
+    row.textContent = displayLocation(entry.path);
+    return row;
+  }));
+  if ((await showDeleteConfirmation(nookText("完全に削除"))) !== "ok") return;
+  const { results } = await callApi("/api/trash/empty", { ids: entries.map((entry) => entry.id) });
+  invalidateTree();
+  await loadView({ background: true });
+  reportResults(results, nookText("完全に削除"), displayLocation);
+}
+
+// 関数: ゴミ箱の一覧を表示するか、確認画面へ進む。
+async function openTrash(empty = false) {
+  try {
+    if (empty) {
+      const { entries } = await callApi("/api/trash");
+      await emptyTrash(entries);
+    } else if (location.hash === TRASH_HASH) {
+      await loadView();
+    } else {
+      location.hash = TRASH_HASH;
+    }
+  } catch (error) {
+    showStatus(nookMessage(error.message), true);
+  }
+}
+
+// 関数: 右クリックした項目が選択済みなら、選択したゴミ箱の項目をまとめて復元する。
+async function restoreTrashSelection(entry) {
+  const entries = state.checked.has(entry.path) ? state.entries.filter((item) => state.checked.has(item.path)) : [entry];
+  try {
+    const { results, cleared_batches: cleared } = await callApi("/api/trash/restore", { ids: entries.map((item) => item.trashId) });
+    if (lastUndo?.mode === "delete" && cleared.includes(lastUndo.batch)) rememberUndo(null);
+    if (results.some((item) => item.ok)) {
+      invalidateTree();
+      await loadView({ background: true });
+    }
+    const byId = new Map(entries.map((item) => [item.trashId, item.path]));
+    reportResults(results.map((item) => ({ ...item, path: item.path ?? byId.get(item.id) })), nookText("復元"), displayLocation);
+  } catch (error) {
+    showStatus(nookMessage(error.message), true);
+  }
+}
+
+// イベント: 削除の長押し・右クリックでゴミ箱と現在のフォルダーの操作を開く。
+attachSecondaryPress(elements.deleteButton, (button) => {
+  const rect = button.getBoundingClientRect();
+  openDestMenu([
+    { label: nookText("ゴミ箱を見る"), run: () => openTrash() },
+    { label: nookText("ゴミ箱を空にする"), run: () => openTrash(true) },
+    { label: nookText("今のフォルダーを削除"), run: deleteCurrentFolder, disabled: state.mode !== "folder" || !state.path.includes("/") },
+  ], rect.left, rect.bottom + 4);
+});
+// 関数: ヘッダーの削除とDeleteキーで、同じ選択項目の削除確認を開く。
+function deleteCheckedEntries() {
   if (!isSoftDisabled(elements.deleteButton)) deleteEntries([...state.checked]);
+}
+elements.deleteButton.addEventListener("click", deleteCheckedEntries);
+document.addEventListener("keydown", (event) => {
+  if (event.key !== "Delete" || event.repeat || event.isComposing || event.ctrlKey || event.metaKey || event.altKey || event.shiftKey) return;
+  if (event.target.closest?.("input:not([type='checkbox']), textarea, select, [contenteditable]:not([contenteditable='false'])")) return;
+  if (document.querySelector("dialog[open]") || overlayEntry || comicState.entry || openPopups().length || drag) return;
+  if (isSoftDisabled(elements.deleteButton)) return;
+  event.preventDefault();
+  deleteCheckedEntries();
 });
 // ===== ブックマーク（フォルダー・選択・強調を記録して再現する。保存はこのブラウザーのlocalStorage） =====
 
@@ -3198,7 +3354,7 @@ async function editBookmark(bookmark) {
     } else if (answer.action === "delete") {
       elements.confirmMessage.textContent = nookText`ブックマーク「${bookmark.name}」を削除します（フォルダーやファイルは消えません）。`;
       elements.confirmList.replaceChildren();
-      if ((await showDialog(elements.confirmDialog)) !== "ok") return;
+      if ((await showDeleteConfirmation(nookText("削除"))) !== "ok") return;
       updateBookmarks({ action: "delete", id: bookmark.id });
       showStatus(nookText`ブックマーク「${bookmark.name}」を削除しました`);
     }
@@ -4472,10 +4628,10 @@ elements.duplicatesButton.addEventListener("click", async () => {
       group.append(targets);
       list.append(group);
     }
-    elements.duplicatesMessage.textContent = nookText`以下の候補${count}件を完全に削除します。元に戻せません。`;
+    elements.duplicatesMessage.textContent = nookText`以下の候補${count}件をゴミ箱に入れます。`;
     elements.duplicatesList.replaceChildren(list);
     elements.duplicatesList.hidden = false;
-    elements.duplicatesOk.textContent = nookText("完全に削除");
+    elements.duplicatesOk.textContent = nookText("ゴミ箱に入れる");
     elements.duplicatesOk.classList.add("danger");
     showStatus("");
     if ((await showDialog(elements.duplicatesDialog)) !== "ok") return;
@@ -4644,17 +4800,17 @@ const VIEW_MODES = [
 const VIEW_MODE_KEY = "explorer-view-mode";
 // 定数: リストのサムネイル設定の保存キーと倍率の変更幅・上限、分割表示の名前。
 const LIST_THUMB_SCALE_KEY = "explorer-list-thumb-scale";
-const LIST_THUMB_SCALE_STEP = 0.25;
+const LIST_THUMB_SCALE_STEP = 1;
 const LIST_THUMB_SCALE_MAX = 3;
 const LIST_THUMB_TILE_LABELS = new Map([["grid2", "2×2"], ["grid3", "3×3"]]);
 
-// 関数: 保存されている倍率または分割表示を読む。旧設定の数値も使う。
+// 関数: 保存されている倍率または分割表示を読む。旧倍率は最も近い整数に丸める。
 function loadListThumbMode() {
   try {
     const saved = localStorage.getItem(LIST_THUMB_SCALE_KEY);
     if (LIST_THUMB_TILE_LABELS.has(saved)) return saved;
     const scale = Number(saved);
-    if (scale >= 1 && scale <= LIST_THUMB_SCALE_MAX && Number.isInteger(scale / LIST_THUMB_SCALE_STEP)) return scale;
+    if (scale >= 1 && scale <= LIST_THUMB_SCALE_MAX) return Math.round(scale);
   } catch {
     // ストレージを読めない場合も等倍で表示する。
   }
@@ -5072,6 +5228,9 @@ const DRAG_MOUSE_THRESHOLD = 6;
 // 定数: 自動スクロールを始める画面端からの距離（px）と、1コマの最大スクロール量（px）。
 const DRAG_EDGE = 48;
 const DRAG_SCROLL_STEP = 18;
+// 定数: 重ねて表示するサムネイルの上限と、先端を手前のサムネイルに重ねる量（px）。
+const DRAG_PREVIEW_LIMIT = 4;
+const DRAG_PREVIEW_OVERLAP = 4;
 
 // 状態: ドラッグ中の情報（運ぶパス・指またはカーソルの位置・落とし先の要素・自動スクロールのタイマー）。
 let drag = null;
@@ -5081,7 +5240,7 @@ let dragSuppressClickUntil = 0;
 // 関数: 行からドラッグで運ぶパスを返す（チェック済みの行ならチェックした全部、共有フォルダー自体は運べない）。
 function dragPathsFor(row) {
   const entry = state.entries.find((item) => item.path === row.dataset.path);
-  if (!entry || entry.is_root) return null;
+  if (!entry || entry.is_root || entry.trashId) return null;
   if (state.checked.has(entry.path)) {
     const paths = state.entries
       .filter((item) => state.checked.has(item.path) && !item.is_root)
@@ -5097,32 +5256,274 @@ function parentPath(path) {
   return index < 0 ? "" : path.slice(0, index);
 }
 
-// 関数: 落とせるフォルダーか（運ぶもの自身・その中、全部と同じ親のフォルダーは不可。サーバーの移動と同じ判定）。
-function canDropInto(target, paths) {
+// 関数: 自分自身や配下へのドロップは不可。同じ親へのドロップはコピーだけ許可する。
+function canDropInto(target, paths, mode) {
   if (!target) return false;
   if (paths.some((path) => target === path || target.startsWith(`${path}/`))) return false;
-  return !paths.every((path) => parentPath(path) === target);
+  return mode === "copy" || !paths.every((path) => parentPath(path) === target);
 }
 
-// 関数: 指・カーソルの下にある落とし先（サイドバーの行か一覧のフォルダー行）を返す。
-function dropTargetAt(x, y) {
-  const element = document.elementFromPoint(x, y);
+// 関数: 指・カーソルの下の要素から、落とし先になるフォルダー行を探す。
+function folderDropTarget(element) {
   const treeRow = element?.closest(".tree-row[data-path]");
   if (treeRow) return treeRow;
   const row = element?.closest("#file-body tr[data-path]");
   if (!row) return null;
   const entry = state.entries.find((item) => item.path === row.dataset.path);
-  return entry?.is_dir ? row : null;
+  return entry?.is_dir && !entry.trashId ? row : null;
 }
 
-// 関数: ドラッグを始める（札を出す）。
-function startDrag(paths, x, y) {
-  drag = { paths, x, y, target: null, timer: null };
-  sidebar.ghost.textContent = paths.length === 1 ? lastName(paths[0]) : nookText`${paths.length}件`;
+// 定数: 同じタブの再読み込みでも、最後のファイル操作を引き継ぐ。
+const LAST_UNDO_KEY = "nook-last-file-action";
+const LEGACY_DROP_UNDO_KEY = "nook-last-external-drop";
+const undoButton = document.getElementById("undo-drop-button");
+const dropExplorer = document.querySelector("main.explorer");
+// 状態: 最後に成功した操作と、現在の外部ドロップ・取り消しの状態。
+let lastUndo = readLastUndo();
+let externalDropBusy = false;
+let undoBusy = false;
+let externalDropMark = null;
+undoButton.disabled = !lastUndo;
+
+// 関数: 保存が無効な環境では、現在の画面内だけで取り消しを扱う。
+function readLastUndo() {
+  try {
+    const saved = sessionStorage.getItem(LAST_UNDO_KEY);
+    if (saved) return JSON.parse(saved);
+    const legacy = sessionStorage.getItem(LEGACY_DROP_UNDO_KEY);
+    return legacy ? { batch: legacy, mode: "upload" } : null;
+  } catch {
+    return null;
+  }
+}
+
+// 関数: 最後に完了した操作の記録とボタンの状態を更新する。
+function rememberUndo(operation) {
+  lastUndo = operation;
+  undoButton.disabled = externalDropBusy || undoBusy || !operation;
+  try {
+    sessionStorage.setItem(LAST_UNDO_KEY, JSON.stringify(operation));
+    sessionStorage.removeItem(LEGACY_DROP_UNDO_KEY);
+  } catch {
+    // 保存できない場合も開いている画面からは取り消せる。
+  }
+}
+
+// 関数: フォルダー行を優先し、一覧内では現在のフォルダーか一覧を開いた元のフォルダーを使う。
+function externalDropTarget(event) {
+  const element = document.elementFromPoint(event.clientX, event.clientY);
+  const folder = folderDropTarget(element);
+  if (folder) return { path: folder.dataset.path, element: folder, marker: "drop-target" };
+  if (state.mode === "trash" || !dropExplorer.contains(element)) return null;
+  const path = state.mode === "folder" ? state.path : state.lastFolderPath;
+  return path ? { path, element: dropExplorer, marker: "external-drop-target" } : null;
+}
+
+// 関数: 外部ドロップの着地点を強調する。Nook内のドラッグとは別に解除する。
+function markExternalDrop(target) {
+  if (target?.element === externalDropMark?.element) return;
+  externalDropMark?.element.classList.remove(externalDropMark.marker);
+  target?.element.classList.add(target.marker);
+  externalDropMark = target;
+}
+
+// 関数: 追加結果から、コピー・動画確認・検索登録の各失敗をファイル名付きで表示する。
+async function addDroppedFiles(items, destination) {
+  const batch = newOperationId();
+  const failures = [];
+  const copiedPaths = [];
+  const busy = { label: API_PROGRESS_LABELS["/api/paste"], progress: { done: 0, total: items.length } };
+  const endBusy = beginBusy(busy);
+  let added = 0;
+  let index = null;
+  externalDropBusy = true;
+  undoButton.disabled = true;
+  try {
+    for (const item of items) {
+      try {
+        if (!item.file) throw new Error(nookText("フォルダーは追加できません"));
+        const params = new URLSearchParams({ destination, name: item.file.name, batch });
+        const response = await fetch(`/api/uploads/file?${params}`, {
+          method: "POST", headers: { "Content-Type": "application/octet-stream" }, body: item.file,
+        });
+        const result = await response.json();
+        if (!response.ok) throw new Error(nookMessage(result.error) || nookText`通信エラー (${response.status})`);
+        added += 1;
+        copiedPaths.push(result.path);
+        rememberUndo({ batch, mode: "upload" });
+        if (result.warning) failures.push({ stage: nookText("動画を確認中"), path: lastName(result.path), error: result.warning });
+      } catch (error) {
+        failures.push({ stage: TRANSFER_MODES.copy.label, path: item.name, error: error.message });
+      } finally {
+        busy.progress.done += 1;
+        renderBusyProgress();
+      }
+    }
+
+    const progressId = newOperationId();
+    busy.label = nookText("エンベディング中");
+    busy.progress = null;
+    renderBusyProgress();
+    const stop = watchProgress(`/api/file-operations/status?id=${progressId}`, (progress) => {
+      busy.progress = progress;
+      renderBusyProgress();
+    });
+    try {
+      index = await callApi("/api/uploads/index", { batch, progress_id: progressId }, { background: true });
+      added = index.added;
+      if (added) rememberUndo({ batch, mode: "upload" });
+      failures.push(...index.errors.map(({ path, error }) => ({ stage: nookText("RAG登録"), path: lastName(path), error })));
+    } catch (error) {
+      for (const path of copiedPaths) failures.push({ stage: nookText("RAG登録"), path: lastName(path), error: error.message });
+    } finally {
+      stop();
+    }
+  } finally {
+    endBusy();
+    externalDropBusy = false;
+    undoButton.disabled = !lastUndo;
+  }
+  if (added) await loadView({ background: true });
+  const summary = index
+    ? nookText`${added}件を追加・検索登録 ${index.registered}件・対象外 ${index.unsupported}件`
+    : nookText`${added}件を追加`;
+  showSyncToast(summary, failures.length > 0, failures);
+}
+
+// 関数: 直前のファイル操作を取り消し、失敗した項目は記録に残す。
+async function undoLastFileAction() {
+  if (!lastUndo || undoBusy || externalDropBusy || document.querySelector("dialog[open]")) return;
+  const operation = lastUndo;
+  undoBusy = true;
+  undoButton.disabled = true;
+  try {
+    const { results, remaining, warning } = await callApi("/api/undo", operation);
+    if (!remaining && lastUndo === operation) rememberUndo(null);
+    const succeeded = results.filter((result) => result.ok).length;
+    if (succeeded) {
+      invalidateTree();
+      const removedFolder = state.mode === "folder" && results.find(({ ok, removed }) =>
+        ok && removed && (state.path === removed || state.path.startsWith(`${removed}/`)));
+      if (removedFolder) location.hash = pathToHash(parentPath(removedFolder.removed));
+      else await loadView({ background: true });
+    }
+    const failures = results.filter((result) => !result.ok).map(({ path, error }) => ({
+      stage: nookText("取り消し"), path: lastName(path), error,
+    }));
+    if (warning) failures.push({ stage: nookText("類似グループ"), path: "", error: warning });
+    const message = results.length ? nookText`${succeeded}件の操作を取り消しました` : nookText("取り消せる操作はありません");
+    showSyncToast(message, failures.length > 0, failures);
+  } catch (error) {
+    showStatus(nookMessage(error.message), true);
+  } finally {
+    undoBusy = false;
+    undoButton.disabled = !lastUndo;
+  }
+}
+
+undoButton.addEventListener("click", undoLastFileAction);
+document.addEventListener("keydown", (event) => {
+  if (!event.ctrlKey || event.shiftKey || event.altKey || event.metaKey || event.isComposing || event.key.toLowerCase() !== "z") return;
+  if (event.target.closest?.("input, textarea, select, [contenteditable]:not([contenteditable='false'])") ||
+      document.querySelector("dialog[open]") || drag || !lastUndo || externalDropBusy || undoBusy) return;
+  event.preventDefault();
+  undoLastFileAction();
+});
+
+document.addEventListener("dragover", (event) => {
+  if (!event.dataTransfer?.types.includes("Files") || document.querySelector("dialog[open]")) return;
+  event.preventDefault();
+  const target = externalDropBusy || undoBusy ? null : externalDropTarget(event);
+  event.dataTransfer.dropEffect = target ? "copy" : "none";
+  markExternalDrop(target);
+});
+document.addEventListener("dragleave", (event) => {
+  if (!event.relatedTarget) markExternalDrop(null);
+});
+document.addEventListener("drop", (event) => {
+  if (!event.dataTransfer?.types.includes("Files") || document.querySelector("dialog[open]")) return;
+  event.preventDefault();
+  markExternalDrop(null);
+  const target = externalDropBusy || undoBusy ? null : externalDropTarget(event);
+  if (!target) return;
+  const dropped = [...event.dataTransfer.items].filter((item) => item.kind === "file");
+  const items = dropped.length ? dropped.map((item) => {
+    const entry = item.webkitGetAsEntry?.();
+    const file = entry?.isDirectory ? null : item.getAsFile();
+    return { file, name: file?.name ?? entry?.name ?? "" };
+  }) : [...event.dataTransfer.files].map((file) => ({ file, name: file.name }));
+  if (items.length) addDroppedFiles(items, target.path);
+});
+
+// 関数: 読み込み済みのサムネイルを優先し、用意できるまでは種類アイコンを表示する。
+function dragPreviewCard(entry) {
+  const card = document.createElement("div");
+  card.className = "drag-preview-card";
+  const icon = entry.is_dir ? kindIcon(entry) : fileTypeIcon(entry, "drag-preview-type");
+  icon.classList.add("drag-preview-type");
+  card.append(icon);
+
+  const visible = elements.body.querySelector(`tr[data-path="${CSS.escape(entry.path)}"] img.thumb`);
+  const cached = visible?.complete && visible.naturalWidth ? visible.currentSrc : "";
+  const image = cached ? new Image() : thumbImage(entry, { eager: true });
+  if (image) {
+    image.className = "drag-preview-image";
+    image.alt = "";
+    image.hidden = true;
+    const reveal = () => {
+      image.hidden = false;
+      card.classList.add("has-thumbnail");
+    };
+    image.addEventListener("load", reveal, { once: true });
+    if (cached) image.src = cached;
+    if (image.complete && image.naturalWidth) reveal();
+    card.prepend(image);
+  }
+  return card;
+}
+
+// 関数: ドラッグを始め、一覧の順にサムネイルを重ねて表示する。
+function startDrag(paths, x, y, cancel, copy = false) {
+  const stack = document.createElement("div");
+  stack.className = "drag-preview-stack";
+  for (const path of paths.slice(0, DRAG_PREVIEW_LIMIT)) {
+    const entry = state.entries.find((item) => item.path === path);
+    if (entry) stack.append(dragPreviewCard(entry));
+  }
+  const preview = stack.firstElementChild ?? stack;
+  const operation = document.createElement("span");
+  operation.className = "drag-preview-operation";
+  const copyBadge = document.createElement("span");
+  copyBadge.className = "drag-preview-copy";
+  copyBadge.append(createIcon("content_copy"));
+  preview.append(operation, copyBadge);
+  const label = document.createElement("span");
+  label.className = paths.length === 1 ? "drag-preview-name" : "drag-preview-count";
+  label.textContent = paths.length === 1 ? lastName(paths[0]) : nookText`${paths.length}件`;
+  sidebar.ghost.replaceChildren(stack, label);
   sidebar.ghost.hidden = false;
+  const previewRect = preview.getBoundingClientRect();
+  const ghostRect = sidebar.ghost.getBoundingClientRect();
+  const anchorX = previewRect.left + previewRect.width / 2 - ghostRect.left;
+  const anchorY = previewRect.bottom - ghostRect.top - DRAG_PREVIEW_OVERLAP;
+  const sourcePaths = new Set(paths);
+  drag = { paths, sourcePaths, x, y, target: null, timer: null, anchorX, anchorY, cancel, operation, copyBadge };
+  updateDragMode(copy);
+  for (const row of elements.body.rows) {
+    if (sourcePaths.has(row.dataset.path)) row.classList.add("drag-source");
+  }
   document.body.classList.add("dragging");
   moveDrag(x, y);
   drag.timer = requestAnimationFrame(autoScrollDrag);
+}
+
+// 関数: Ctrlの状態をドラッグ表示とドロップ操作に反映する。
+function updateDragMode(copy) {
+  const mode = copy ? "copy" : "move";
+  if (drag.mode === mode) return;
+  drag.mode = mode;
+  drag.operation.textContent = TRANSFER_MODES[mode].label;
+  drag.copyBadge.hidden = !copy;
 }
 
 // 関数: ドラッグ中の位置を更新し、落とし先を強調する。
@@ -5130,10 +5531,10 @@ function moveDrag(x, y) {
   if (!drag) return;
   drag.x = x;
   drag.y = y;
-  sidebar.ghost.style.left = `${x}px`;
-  sidebar.ghost.style.top = `${y}px`;
-  const element = dropTargetAt(x, y);
-  const target = element && canDropInto(element.dataset.path, drag.paths) ? element : null;
+  sidebar.ghost.style.left = `${x - drag.anchorX}px`;
+  sidebar.ghost.style.top = `${y - drag.anchorY}px`;
+  const element = folderDropTarget(document.elementFromPoint(x, y));
+  const target = element && canDropInto(element.dataset.path, drag.paths, drag.mode) ? element : null;
   if (target !== drag.target) {
     drag.target?.classList.remove("drop-target");
     target?.classList.add("drop-target");
@@ -5158,17 +5559,37 @@ function autoScrollDrag() {
   drag.timer = requestAnimationFrame(autoScrollDrag);
 }
 
-// 関数: ドラッグを終える。落とし先があれば移動の確認モーダルを出す（宛先の設定は変えない）。
+// 関数: ドラッグを終え、落とし先があればコピーまたは移動の確認を出す。
 function endDrag(drop) {
   if (!drag) return;
-  const { paths, target } = drag;
+  const { paths, target, mode } = drag;
   cancelAnimationFrame(drag.timer);
   target?.classList.remove("drop-target");
   sidebar.ghost.hidden = true;
+  sidebar.ghost.replaceChildren();
   document.body.classList.remove("dragging");
+  for (const row of elements.body.querySelectorAll("tr.drag-source")) row.classList.remove("drag-source");
   drag = null;
   dragSuppressClickUntil = performance.now() + 400;
-  if (drop && target) transferEntries(paths, "move", target.dataset.path);
+  if (drop && target) transferEntries(paths, mode, target.dataset.path);
+}
+
+// イベント: Escやフォーカスを失ったときは移動せずにドラッグを終える。
+document.addEventListener("keydown", (event) => {
+  if (!drag || event.key !== "Escape") return;
+  event.preventDefault();
+  event.stopPropagation();
+  drag.cancel();
+}, true);
+window.addEventListener("blur", () => drag?.cancel());
+
+// イベント: カーソルを止めたままCtrlを押し離しても、表示と落とし先を更新する。
+for (const type of ["keydown", "keyup"]) {
+  document.addEventListener(type, (event) => {
+    if (!drag || event.key !== "Control") return;
+    updateDragMode(event.ctrlKey);
+    moveDrag(drag.x, drag.y);
+  }, true);
 }
 
 // イベント: マウスは押してそのまま動かすとつかむ。
@@ -5182,14 +5603,29 @@ elements.body.addEventListener("mousedown", (event) => {
   const startX = event.clientX;
   const startY = event.clientY;
   const move = (moveEvent) => {
+    if (!(moveEvent.buttons & 1)) {
+      finish(false);
+      return;
+    }
     if (!drag && Math.hypot(moveEvent.clientX - startX, moveEvent.clientY - startY) < DRAG_MOUSE_THRESHOLD) return;
-    if (!drag) startDrag(paths, moveEvent.clientX, moveEvent.clientY);
+    if (!drag) {
+      startDrag(paths, moveEvent.clientX, moveEvent.clientY, () => finish(false), moveEvent.ctrlKey);
+      return;
+    }
+    updateDragMode(moveEvent.ctrlKey);
     moveDrag(moveEvent.clientX, moveEvent.clientY);
   };
-  const up = () => {
+  const up = (upEvent) => {
+    if (drag) {
+      updateDragMode(upEvent.ctrlKey);
+      moveDrag(upEvent.clientX, upEvent.clientY);
+    }
+    finish(true);
+  };
+  const finish = (drop) => {
     document.removeEventListener("mousemove", move);
     document.removeEventListener("mouseup", up);
-    endDrag(true);
+    endDrag(drop);
   };
   document.addEventListener("mousemove", move);
   document.addEventListener("mouseup", up);
@@ -5302,7 +5738,7 @@ elements.body.addEventListener(
     let lastY = startY;
     const timer = setTimeout(() => {
       if (document.querySelector("dialog[open]")) return;
-      startDrag(paths, lastX, lastY);
+      startDrag(paths, lastX, lastY, () => finish(false));
       navigator.vibrate?.(20);
     }, DRAG_LONG_PRESS);
     const move = (moveEvent) => {

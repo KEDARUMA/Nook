@@ -8,22 +8,23 @@
   display: none;
 }
 
-/* コミックビュワー: 中央カード（見開き・フィット・タップエリア設定・フルスクリーン）。
-   左右中央のまま、⏮⏭の行（スマホは高さ44px・中心が50%−34px）のすぐ下に置く（PCは後ろの指定で位置を変える）。 */
+/* コミックビュワーの中央メニュー。背景は各ボタンにだけ付ける。 */
 .comic-card {
   position: absolute;
   top: 50%;
   left: 50%;
   z-index: 1;
   display: flex;
+  flex-wrap: wrap;
+  justify-content: center;
   gap: 12px;
-  padding: 16px;
-  border-radius: 16px;
-  background: rgba(0, 0, 0, 0.55);
+  width: max-content;
+  max-width: min(348px, calc(100% - 32px));
   transform: translateX(-50%);
 }
 
 .comic-card .overlay-button {
+  flex-shrink: 0;
   width: 60px;
   height: 60px;
 }
@@ -37,6 +38,18 @@
   color: var(--accent);
 }
 
+/* 電子書籍の2段をそれぞれ中央に揃える。 */
+.comic-ebook .comic-card {
+  flex-direction: column;
+  flex-wrap: nowrap;
+}
+
+.ebook-menu-row {
+  display: flex;
+  justify-content: center;
+  gap: inherit;
+}
+
 /* 展開中はアイコンを消していても「展開中…」を見せる。 */
 .media-overlay.comic-overlay.comic-loading .comic-counter {
   opacity: 1;
@@ -44,11 +57,15 @@
 
 /* ===== PC（マウス操作）だけの大きさ・配置 ===== */
 @media (pointer: fine) {
-  /* 上部メニューのアイコンは40px（丸なし）。 */
-  .toolbar .icon-tool,
-  .toolbar .icon-tool .overlay-icon {
+  /* 上部メニューは操作範囲40px、アイコン30px。 */
+  .toolbar .icon-tool {
     width: 40px;
     height: 40px;
+  }
+
+  .toolbar .icon-tool .overlay-icon {
+    width: 30px;
+    height: 30px;
   }
 
   /* プレビューの縦並び: 丸60px・アイコン40px、画面の上端・右端から8px。✖の下も他と同じ間隔に詰める。 */
@@ -152,13 +169,6 @@
     transform: translate(calc(-50% + 330px), -50%);
   }
 
-  /* PCのコミックビュワー: 中央カードはメニューエリアのクリックでだけ出す（マウスを動かして出るのは縦一列・左上・⏮⏭）。
-     ⏮⏭と同じ高さ（上下中央）で、左右の⏮⏭の間に収める。 */
-  .media-overlay.comic-overlay:not(.comic-card-open) .comic-card {
-    opacity: 0;
-    pointer-events: none;
-  }
-
   .comic-card {
     top: 50%;
     transform: translate(-50%, -50%);
@@ -175,15 +185,31 @@
   }
 }
 
-/* スマホ・タブレットのコミックビュワー: 中央カードのボタンは縦並びと同じ丸44px・アイコン30px、収まらなければ折り返す。 */
+/* 前後のアイテムは共通の位置に置いたまま、その内側にページ送りを配置する。 */
+.comic-page-prev {
+  transform: translate(calc(-50% - 232px), -50%);
+}
+
+.comic-page-next {
+  transform: translate(calc(-50% + 232px), -50%);
+}
+
+/* スマホ・タブレットの中央メニューは丸44px・アイコン30pxで折り返す。 */
 @media (pointer: coarse) {
-  .comic-card {
-    flex-wrap: wrap;
-    justify-content: center;
+  .media-overlay.comic-overlay .comic-card {
+    /* ページ送りの列の上に置き、狭い画面でもボタン同士を重ねない。 */
+    top: calc(50% - 34px);
+    transform: translate(-50%, -100%);
     gap: 8px;
-    padding: 12px;
-    width: max-content;
-    max-width: calc(100vw - 32px);
+    max-width: min(200px, calc(100% - 32px));
+  }
+
+  .comic-page-prev {
+    transform: translate(calc(-50% - 80px), -50%);
+  }
+
+  .comic-page-next {
+    transform: translate(calc(-50% + 80px), -50%);
   }
 
   .comic-card .overlay-button {
@@ -344,3 +370,49 @@
   }
 }
 
+.media-overlay.comic-overlay.comic-ebook > :is(.comic-pages, .overlay-autoplay) {
+  display: none;
+}
+
+.comic-ebook-viewport {
+  position: absolute;
+  inset: 0;
+  overflow: auto;
+  overscroll-behavior: contain;
+  scrollbar-width: none;
+}
+
+.comic-ebook-sheet {
+  position: relative;
+  margin-inline: auto;
+  overflow: hidden;
+}
+
+.comic-ebook-frame {
+  position: absolute;
+  inset: 0 auto auto 0;
+  display: block;
+  border: 0;
+  transform-origin: top left;
+}
+
+.comic-card .comic-font-button {
+  font-size: 1.3rem;
+  font-weight: 600;
+}
+
+.comic-ebook .comic-picker-list {
+  flex-direction: column;
+  align-items: stretch;
+  overflow: auto;
+  gap: 4px;
+  padding: 8px max(12px, calc((100% - 720px) / 2));
+  cursor: default;
+}
+
+.comic-ebook .comic-ebook-chapter {
+  align-items: start;
+  padding-block: 0.65rem;
+  font: inherit;
+  text-align: start;
+}

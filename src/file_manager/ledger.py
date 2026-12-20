@@ -35,7 +35,8 @@ COMMIT_INTERVAL = 0.5
 KIND_BY_SUFFIX = {
     **{suffix: "video" for suffix in (".mp4", ".mov", ".mkv", ".avi", ".webm")},
     **{suffix: "image" for suffix in (".jpg", ".jpeg", ".png", ".gif", ".webp", ".bmp")},
-    **{suffix: "archive" for suffix in (".zip", ".rar")},
+    **{suffix: "archive" for suffix in (".zip", ".rar", ".cbz", ".cbr")},
+    **{suffix: "ebook" for suffix in (".epub", ".azw3", ".mobi")},
     ".pdf": "pdf",
     ".txt": "text",
 }

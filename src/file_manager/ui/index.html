@@ -36,6 +36,11 @@
           <button id="back-button" class="overlay-button icon-tool" type="button" aria-label="戻る" title="戻る" disabled>
             <svg class="overlay-icon" data-icon="arrow_back" aria-hidden="true"></svg>
           </button>
+          <!-- 直前のファイル操作を取り消す。 -->
+          <button id="undo-drop-button" class="overlay-button icon-tool" type="button" aria-label="ファイル操作を取り消す"
+                  aria-keyshortcuts="Control+Z" title="ファイル操作を取り消す（Ctrl+Z）" disabled>
+            <svg class="overlay-icon" data-icon="undo" aria-hidden="true"></svg>
+          </button>
           <!-- 重なり四角アイコン -->
           <button id="copy-button" class="overlay-button icon-tool is-disabled" type="button" aria-label="宛先へコピー" title="宛先へコピー（長押し・右クリックで履歴から）" aria-disabled="true">
             <svg class="overlay-icon" data-icon="content_copy" aria-hidden="true"></svg>
@@ -61,7 +66,7 @@
             <svg class="overlay-icon" data-icon="bookmark" aria-hidden="true"></svg>
           </button>
           <!-- ゴミ箱アイコン -->
-          <button id="delete-button" class="overlay-button icon-tool danger is-disabled" type="button" aria-label="削除" title="削除（長押し・右クリックで今のフォルダーを削除）" aria-disabled="true">
+          <button id="delete-button" class="overlay-button icon-tool danger is-disabled" type="button" aria-label="削除" title="削除（長押し・右クリックでゴミ箱のメニュー）" aria-disabled="true">
             <svg class="overlay-icon" data-icon="delete" aria-hidden="true"></svg>
           </button>
         </div>
@@ -110,16 +115,11 @@
       <div id="sidebar-resizer" class="sidebar-resizer" aria-hidden="true"></div>
     </aside>
 
-    <!-- ドラッグ中に指・カーソルについてくる札 -->
-    <div id="drag-ghost" class="drag-ghost" hidden></div>
+    <!-- ドラッグ中に指・カーソルについてくるサムネイル -->
+    <div id="drag-ghost" class="drag-ghost" aria-hidden="true" hidden></div>
 
     <main class="explorer">
       <div id="search-result-status" class="search-result-status" hidden>
-        <div class="search-result-progress" hidden>
-          <button id="search-result-spinner" class="sync-spinner" type="button" aria-label="処理の進捗"
-                  aria-controls="search-result-progress" data-spinner-progress></button>
-          <span id="search-result-progress" class="spinner-hint"></span>
-        </div>
         <span id="search-result-message" role="status"></span>
       </div>
       <table class="file-table">
@@ -131,7 +131,7 @@
             <th class="col-name sortable" data-sort="name">名前</th>
             <th class="col-tags" scope="col">タグ</th>
             <th class="col-modified sortable" data-sort="mtime">更新日時</th>
-            <th class="col-kind sortable" data-sort="kind">種類</th>
+            <th class="col-kind sortable" data-sort="kind">拡張子</th>
             <th class="col-size sortable" data-sort="size">サイズ</th>
             <th class="col-thumb" scope="col">
               <button id="list-thumb-scale-button" class="list-thumb-scale-button" type="button" aria-label="サムネイル表示 x1" title="サムネイル表示を切り替え">x1</button>
@@ -150,6 +150,7 @@
       <div class="tag-menu-tools">
         <input id="tag-search" type="search" placeholder="タグを検索" aria-label="タグを検索">
         <select id="tag-sort" aria-label="タグの並べ替え">
+          <option value="frequency">付与件数順</option>
           <option value="asc">ABC順</option>
           <option value="desc">ABC逆順</option>
           <option value="recent">利用履歴順</option>

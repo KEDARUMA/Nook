@@ -11,9 +11,10 @@ const tagUI = Object.fromEntries([
   "editor-auto", "editor-preview", "editor-status", "editor-save", "editor-close",
 ].map((key) => [key, document.getElementById(`tag-${key}`)]));
 
-// 状態: サーバーのタグ一覧・割り当てと、開いているダイアログの選択。
+// 状態: タグ一覧・割り当て・タグごとのアイテム数と、開いているダイアログの選択。
 let tagCatalog = new Map();
 let tagAssignments = new Map();
+let tagUsageCounts = new Map();
 let tagSelection = new Set();
 let tagScope = "";
 let tagEntry = null;
@@ -45,6 +46,10 @@ async function refreshTags(selected = [], body = null, scope = "") {
     if (body) tagDataVersion += 1;
     tagCatalog = new Map(data.tags.map((tag) => [tag.id, tag]));
     tagAssignments = new Map(Object.entries(data.assignments));
+    tagUsageCounts = new Map();
+    for (const ids of tagAssignments.values()) {
+      for (const id of ids) tagUsageCounts.set(id, (tagUsageCounts.get(id) ?? 0) + 1);
+    }
   }
   return data;
 }
@@ -173,6 +178,7 @@ function renderTagMenu() {
   const tags = [...tagCatalog.values()].filter((tag) => tag.name.normalize("NFKC").toLocaleLowerCase().includes(query));
   tags.sort((a, b) => {
     const name = NAME_COLLATOR.compare(a.name, b.name);
+    if (order === "frequency") return (tagUsageCounts.get(b.id) ?? 0) - (tagUsageCounts.get(a.id) ?? 0) || name;
     if (order === "recent") return b.usedAt - a.usedAt || name;
     return order === "desc" ? -name : name;
   });
