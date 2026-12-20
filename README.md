@@ -8,14 +8,16 @@
 
 ![Nook helps you browse and organize NAS photos, videos, and comics on a PC or phone](docs/images/nook-hero-en.png)
 
-Nook is a browser-based file manager for the photos, videos, and comics you've accumulated on your NAS. Find exact duplicates, similar files, and things you want to revisit, even across tens of thousands of files.
+Nook is a browser-based file manager for the photos, videos, e-books, and comics you've accumulated on your NAS. Find exact duplicates, similar files, and things you want to revisit, even across tens of thousands of files.
+
+[Watch the Nook demo on YouTube](https://youtu.be/sNxXyWxIOZM)
 
 **The server requires Windows, WSL 2, and a CUDA-capable NVIDIA graphics card.** You can browse and organize files from a PC or phone on the same LAN.
 
 ## Features
 
-1. **Browse your NAS.** Browse tens of thousands of photos, videos, and comics in a list or thumbnail grid. The 2×2 and 3×3 thumbnails show representative video scenes or comic pages so you can scan a file before opening it.
-2. **Preview media.** View images and videos in place. Switch comics between two-page spreads and single pages. Play through the current list in order or shuffle it.
+1. **Browse your NAS.** Browse tens of thousands of photos, videos, e-books, and comics in a list or thumbnail grid. The 2×2 and 3×3 thumbnails show representative video scenes or pages so you can scan a file before opening it.
+2. **Preview media.** View images and videos in place. Read EPUB, PDF, CBZ, CBR, and DRM-free AZW3 and MOBI in the built-in viewer, with single-page and two-page spread modes. Play through the current list in order or shuffle it.
 3. **Manage files.** Copy, move, rename, delete, and tag files from the list or preview.
 4. **Search names and content.** Use keywords to search file names or what's shown in images and videos. You can also search using a reference image or video.
 5. **Find similar files.** Use a reference image or video to find similar files. Group similar files together and compare them in the preview.
