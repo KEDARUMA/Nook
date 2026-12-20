@@ -10,7 +10,7 @@
 
 Nook（ヌック）は、NASにため込んだ画像・動画・電子書籍・コミックをブラウザーで見ながら整理できるファイルマネージャーです。何万件もあるファイルから、同じもの、似ているもの、もう一度見たいものを探せます。
 
-[Nookの動作デモを見る（YouTube）](https://youtu.be/sNxXyWxIOZM)
+[Nookの動作デモを見る（YouTube）](https://youtu.be/47q1hHTLwo0)
 
 **サーバーの動作には Windows、WSL 2、CUDA対応のNVIDIA製グラフィックボードが必須です。** 閲覧や整理は、同じLANにあるPCやスマートフォンのブラウザーで行えます。
 

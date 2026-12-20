@@ -10,7 +10,7 @@
 
 Nook is a browser-based file manager for the photos, videos, e-books, and comics you've accumulated on your NAS. Find exact duplicates, similar files, and things you want to revisit, even across tens of thousands of files.
 
-[Watch the Nook demo on YouTube](https://youtu.be/sNxXyWxIOZM)
+[Watch the Nook demo on YouTube](https://youtu.be/47q1hHTLwo0)
 
 **The server requires Windows, WSL 2, and a CUDA-capable NVIDIA graphics card.** You can browse and organize files from a PC or phone on the same LAN.
 
