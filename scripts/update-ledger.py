@@ -1,7 +1,7 @@
 """ファイル台帳（file_ledger.sqlite3）を差分更新する（RAGのインデックスには触らない）。
 
 使い方（WSLのvenvで実行）:
-    python scripts/update-ledger.py                      # .env の SEARCH_ROOTS すべて
+    python scripts/update-ledger.py                      # 設定の FILE_MANAGER_ROOTS すべて
     python scripts/update-ledger.py /mnt/share2/media      # 指定フォルダーだけ
     python scripts/update-ledger.py --full               # 全件走査（ファイルの中身の更新も拾う）
 
@@ -33,7 +33,7 @@ def main(argv: list[str] | None = None) -> int:
     args = parser.parse_args(argv)
     folders = args.folders or env_file.search_roots()
     if not folders:
-        print(f"検索ルート（SEARCH_ROOTS）が設定されていません: {env_file.ENV_PATH}", file=sys.stderr)
+        print(f"検索ルート（FILE_MANAGER_ROOTS）が設定されていません: {env_file.ENV_PATH}", file=sys.stderr)
         return 2
     missing = [folder for folder in folders if not folder.is_dir()]
     if missing:

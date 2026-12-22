@@ -64,20 +64,27 @@ cd Nook
 
 ### 2. NASの共有を設定する
 
-[設定例](.env.example) をリポジトリ直下の `.env` にコピーし、NASの共有に合わせて値を書き換えます。
+[設定例](nook.config.example.json) をリポジトリ直下の `nook.config.json` にコピーし、NASの共有に合わせて値を書き換えます。
 
 ```powershell
-Copy-Item .env.example .env
+Copy-Item nook.config.example.json nook.config.json
 ```
 
-| 設定 | 内容 | 記入例 |
-| --- | --- | --- |
-| `SHARE_DEVICES` | NAS共有のUNCパス。スラッシュ区切りで記述 | `//fileserver/share1` |
-| `SHARE_MOUNTS` | WSL内のマウント先。共有と同じ順で指定 | `/mnt/share1` |
-| `SEARCH_ROOTS` | RAGの登録・検索対象 | `/mnt/share1/media` |
-| `EXPLORER_ROOTS` | ファイルマネージャーのルートに表示するフォルダー。省略時は `SEARCH_ROOTS` | `/mnt/share1/media` |
+`STORAGE_CONNECTIONS` に接続先を表示順に並べます。各接続の `roots` に `path` と `label`（表示名）を指定します。SMBは `source`（UNCパス）と `mount`（WSLのマウント先）を設定し、`path` にはマウント先配下のWSL絶対パスを使います。ローカルの `path` にはWindowsまたはWSLの絶対パスを使います。S3はバケットと認証プロファイルを設定し、`path` ごとにバケット内のプレフィックス（例 `data/photos/`）をマウントします。空文字はバケット全体を指定します。同じバケットで範囲が重なるプレフィックスは登録できません。`nook.config.json` はGit管理の対象外です。従来の設定形式も読み込めます。
 
-複数の値は `|` で区切ります。`.env` はGit管理の対象外です。
+### ストレージを追加する
+
+Nookを起動しているPCで `http://localhost:8766/` を開き、右上の「設定」→「ストレージを追加」を選びます。管理用コードは、通常版ならWSLの `/home/nook/runtime/file_ledger.storage/admin-code` にあります。
+
+| 接続方式 | 入力する内容 |
+| --- | --- |
+| ローカル | Windowsの `D:\Videos` や、WSLで参照できるフォルダーの絶対パス |
+| SMB | WSLでマウント済みの共有フォルダーのパス。利用できる場合は同じ共有のUNCパス |
+| Amazon S3 | バケット名、必要に応じてプレフィックス・リージョン・AWSプロファイル名 |
+
+S3の認証はNookを実行するWSLユーザーのAWSプロファイル、またはAWS SDKの既定認証を使います。アップロード、コピー、移動、削除に使う権限は、対象バケットとプレフィックスで設定してください。S3の空フォルダーは末尾が `/` のオブジェクトで保持します。
+
+追加した接続を一覧と検索に反映するには「同期」を実行します。画面から登録したローカル・SMB・S3の接続も、同じ `STORAGE_CONNECTIONS` に追加されます。
 
 ### 3. 専用WSL環境を構築する
 
@@ -203,7 +210,7 @@ Eventトリマーは見本ファイル、対象フォルダー、検索しきい
 
 ### デモ用に別のNASフォルダーを使う
 
-`output/demo/.env` に [.env.example](.env.example) と同じ項目を設定します。デモ専用のSMBフォルダーを `SHARE_DEVICES` に、対応するマウント先を `SHARE_MOUNTS`、`SEARCH_ROOTS`、`EXPLORER_ROOTS` に指定します。
+`output/demo/nook.config.json` に、[設定例](nook.config.example.json) と同じ形式でデモ専用共有を登録します。
 
 ```powershell
 & .\scripts\recreate.ps1 -Mode Demo
@@ -216,7 +223,7 @@ Eventトリマーは見本ファイル、対象フォルダー、検索しきい
 
 | 内容 | 保存先・構成 |
 | --- | --- |
-| メディア原本 | `.env` で指定したNAS共有 |
+| メディア原本 | `nook.config.json` で指定したNAS共有 |
 | WSL環境 | `.wsl\nook\ext4.vhdx` |
 | Ubuntuイメージ | `.bootstrap\ubuntu-24.04.5-wsl-amd64.wsl`。専用WSLを新規登録するときに使用 |
 | ランタイムデータ | WSL内の `/home/nook/runtime/`。Python環境、モデル、キャッシュ、ログ、一時ファイル、各種状態を保存 |

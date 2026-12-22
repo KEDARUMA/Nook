@@ -53,20 +53,15 @@ cd Nook
 
 ### 2. Configure the NAS shares
 
-Copy the [example configuration](.env.example) to `.env` in the repository root, then edit the values for your NAS.
+Copy the [example configuration](nook.config.example.json) to `nook.config.json` in the repository root, then edit the values for your NAS.
 
 ```powershell
-Copy-Item .env.example .env
+Copy-Item nook.config.example.json nook.config.json
 ```
 
-| Setting | Purpose | Example |
-| --- | --- | --- |
-| `SHARE_DEVICES` | UNC paths to the NAS shares, using forward slashes | `//fileserver/share1` |
-| `SHARE_MOUNTS` | Mount points in WSL, in the same order as the shares | `/mnt/share1` |
-| `SEARCH_ROOTS` | Folders to index and search with RAG | `/mnt/share1/media` |
-| `EXPLORER_ROOTS` | Folders displayed at the root of the file manager. Defaults to `SEARCH_ROOTS` | `/mnt/share1/media` |
+List connections in display order under `STORAGE_CONNECTIONS`. Each `roots` entry has a `path` and a display `label`. For SMB, set `source` to the UNC path and `mount` to the WSL mount point, and use absolute WSL paths within the mount for the roots. Local roots accept absolute Windows or WSL paths. S3 uses the bucket and profile from the connection and mounts each bucket-relative prefix in `roots` (for example, `data/photos/`). An empty path mounts the whole bucket. Prefixes in the same bucket must not overlap. Git ignores `nook.config.json`. Legacy configuration files are still supported.
 
-Separate multiple values with `|`. Git ignores `.env`.
+To add a local folder, a mounted SMB share, or an Amazon S3 bucket from the file manager, see [Storage connections](README-ja.md#ストレージを追加する).
 
 ### 3. Set up the dedicated WSL environment
 
@@ -192,7 +187,7 @@ Run a search with no keywords or references to list every file under the target 
 
 ### Use a separate NAS folder for a local demo
 
-Set up `output/demo/.env` using the keys in [.env.example](.env.example). Set `SHARE_DEVICES` to the demo SMB folder and `SHARE_MOUNTS`, `SEARCH_ROOTS`, and `EXPLORER_ROOTS` to its mount point.
+Set up `output/demo/nook.config.json` with the demo SMB share using the [example configuration](nook.config.example.json).
 
 ```powershell
 & .\scripts\recreate.ps1 -Mode Demo
@@ -205,7 +200,7 @@ Open `http://localhost:18766/` and run **Sync** on first use. The demo stores it
 
 | Item | Location |
 | --- | --- |
-| Original media | NAS shares configured in `.env` |
+| Original media | NAS shares configured in `nook.config.json` |
 | WSL environment | `.wsl\nook\ext4.vhdx` |
 | Ubuntu image | `.bootstrap\ubuntu-24.04.5-wsl-amd64.wsl`, used when registering the dedicated WSL distribution |
 | Runtime data | `/home/nook/runtime/` in WSL contains the Python environment, models, caches, logs, temporary files, and application state |

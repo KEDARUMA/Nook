@@ -1,0 +1,38 @@
+{
+  "STORAGE_CONNECTIONS": [
+    {
+      "kind": "smb",
+      "source": "//fileserver/share1",
+      "mount": "/mnt/share1",
+      "roots": [
+        { "path": "/mnt/share1/inbox", "label": "Inbox" }
+      ]
+    },
+    {
+      "kind": "smb",
+      "source": "//fileserver/share2",
+      "mount": "/mnt/share2",
+      "roots": [
+        { "path": "/mnt/share2/media", "label": "Media" },
+        { "path": "/mnt/share2/videos", "label": "Videos" }
+      ]
+    },
+    {
+      "kind": "local",
+      "roots": [
+        { "path": "D:/storage/photos", "label": "Local photos" },
+        { "path": "D:/storage/archive/videos", "label": "Local videos" }
+      ]
+    },
+    {
+      "kind": "s3",
+      "bucket": "example-bucket",
+      "region": "ap-northeast-1",
+      "profile": "nook",
+      "roots": [
+        { "path": "test/", "label": "S3 test" },
+        { "path": "data/photos/", "label": "S3 photos" }
+      ]
+    }
+  ]
+}

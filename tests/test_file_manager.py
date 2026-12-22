@@ -61,6 +61,7 @@ class ExplorerTests(unittest.TestCase):
         data = explorer.list_directory(self.roots, self.connection, "")
         self.assertEqual([entry["name"] for entry in data["entries"]], ["share_a", "share_b"])
         self.assertTrue(all(entry["is_root"] for entry in data["entries"]))
+        self.assertEqual([entry["has_subfolders"] for entry in data["entries"]], [True, False])
 
     def test_ui_language_uses_japanese_by_default_and_loads_complete_catalogs(self):
         """Cookieによる切り替えと、全言語で辞書の差し込み位置が一致することを確認する。"""
@@ -88,10 +89,12 @@ class ExplorerTests(unittest.TestCase):
         names = {entry["name"]: entry for entry in data["entries"]}
         self.assertEqual(set(names), {"sub", "memo.txt"})
         self.assertTrue(names["sub"]["is_dir"])
+        self.assertTrue(names["sub"]["has_subfolders"])
         self.assertEqual(names["memo.txt"]["kind"], "TXT")
         self.assertEqual(names["memo.txt"]["size"], 4)
         sub = explorer.list_directory(self.roots, self.connection, "0/sub")
         self.assertEqual({entry["name"] for entry in sub["entries"]}, {"deep", "photo.jpg"})
+        self.assertFalse(next(entry for entry in sub["entries"] if entry["name"] == "deep")["has_subfolders"])
 
     def test_empty_share_and_missing_folder(self):
         """ファイルのない共有フォルダーは空一覧、台帳にないフォルダーは見つからない扱い。"""
@@ -1511,6 +1514,7 @@ class ExplorerTests(unittest.TestCase):
         (self.share_a / "empty" / "inner").mkdir(parents=True)
         ledger.update_ledger(self.connection, self.roots, probe=lambda path: {"duration": 12.0}, progress=lambda text: None)
         names = {entry["name"]: entry for entry in explorer.list_directory(self.roots, self.connection, "0")["entries"]}
+        self.assertTrue(names["empty"]["has_subfolders"])
         self.assertTrue(names["empty"]["is_dir"])
         self.assertEqual(names["empty"]["mtime"], (self.share_a / "empty").stat().st_mtime_ns / 1e9)
         self.assertEqual(

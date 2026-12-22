@@ -12,6 +12,8 @@ import sqlite3
 from pathlib import Path
 from typing import Iterable
 
+from file_manager.ledger import path_missing
+
 # 定数: 登録状態DBの既定の保存先（旧RAGのindex_state.sqlite3とは別）。
 DEFAULT_STATE_PATH = Path("/home/nook/runtime/explorer_rag.sqlite3")
 # 定数: 区切り文字の次の文字（「key＋区切り」で始まるパスの範囲検索の上限）。
@@ -99,7 +101,7 @@ def sync_removed(connection: sqlite3.Connection, key: str, real_path: Path) -> N
         f"SELECT path FROM files WHERE {under_condition()}", under_params(key)
     ).fetchall()
     for (path,) in rows:
-        if not os.path.lexists(str(real_path) + path[len(key):]):
+        if path_missing(str(real_path) + path[len(key):]):
             connection.execute("DELETE FROM files WHERE path = ?", (path,))
 
 

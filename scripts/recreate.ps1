@@ -41,8 +41,8 @@ if ($ProjectRoot -notmatch '^[A-Za-z]:\\') {
 & wsl.exe --version | Out-Null
 Assert-LastExitCode 'WSLの利用確認'
 Assert-NookPeerStopped $ModeConfig.Peer
-if ($Mode -eq 'Demo' -and -not (Test-Path -LiteralPath (Join-Path $ProjectRoot $ModeConfig.Config) -PathType Leaf)) {
-    throw "デモ用の設定がありません: $($ModeConfig.Config)"
+if ($Mode -eq 'Demo') {
+    $ConfigPath = Get-NookConfigPath $ProjectRoot $ModeConfig.Config $ModeConfig.LegacyConfig
 }
 
 New-Item -ItemType Directory -Path $BootstrapRoot -Force | Out-Null
@@ -103,7 +103,7 @@ $WslProjectRoot = "/mnt/$DriveLetter/$RelativePath"
 $WslSetupScript = "$WslProjectRoot/scripts/setup-wsl.sh"
 $LinuxEnvironment = @()
 if ($Mode -eq 'Demo') {
-    $LinuxEnvironment = @("NOOK_ENV_FILE=$WslProjectRoot/$($ModeConfig.Config)", "NOOK_QDRANT_PORT=$($ModeConfig.QdrantPort)")
+    $LinuxEnvironment = @("NOOK_CONFIG_FILE=$WslProjectRoot/$ConfigPath", "NOOK_QDRANT_PORT=$($ModeConfig.QdrantPort)")
 }
 
 Write-Host 'WSL内のPython、FFmpeg、CUDA依存関係を整えています。'

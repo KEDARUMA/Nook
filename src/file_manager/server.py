@@ -47,6 +47,7 @@ if str(SOURCE_DIRECTORY) not in sys.path:
 from rag import env_file  # noqa: E402  環境ごとの設定（.env）
 from file_manager import ledger as file_ledger  # noqa: E402  台帳の同期（update-ledger.pyと同じ処理）
 from file_manager import event_trimmer  # noqa: E402  Eventトリマーの設定と編集
+from file_manager import storage_connections  # noqa: E402  ストレージの追加と接続管理
 from file_manager import tag_store  # noqa: E402  ファイルマネージャーとRAGで共有するタグ
 from file_manager import video_motion  # noqa: E402  映像の動きの補間
 from file_manager import video_split  # noqa: E402  長い動画の分割（split-long-videos.pyと同じ処理）
@@ -245,10 +246,10 @@ class ExplorerError(Exception):
 
 
 def load_roots(config_path: Path = ROOTS_CONFIG_PATH) -> list[Path]:
-    """環境ごとの設定（.env の EXPLORER_ROOTS、未設定なら SEARCH_ROOTS）から共有フォルダーの一覧を読む。"""
+    """設定ファイルからファイルマネージャーの共有ルートを読む。"""
     roots = env_file.explorer_roots(config_path)
-    if not roots:
-        raise SystemExit(f"共有フォルダー（EXPLORER_ROOTS・SEARCH_ROOTS）が設定されていません: {config_path}")
+    if not roots and not env_file.storage_entries(config_path):
+        raise SystemExit(f"ストレージの接続先が設定されていません: {config_path}")
     return roots
 
 
@@ -463,6 +464,23 @@ def _entry_info(
     }
 
 
+def _root_has_subfolders(connection: sqlite3.Connection, key: str) -> bool:
+    """直下の可視フォルダーか、直下のフォルダーを示すファイル行があるか調べる。"""
+    _, start, end = _under_params(key)
+    thumb = start + THUMB_DIR_NAME
+    if connection.execute(
+        "SELECT 1 FROM dirs WHERE path >= ? AND path < ? AND path <> ? "
+        "AND instr(substr(path, ?), ?) = 0 LIMIT 1",
+        (start, end, thumb, len(start) + 1, os.sep),
+    ).fetchone():
+        return True
+    return connection.execute(
+        "SELECT 1 FROM files WHERE path >= ? AND path < ? "
+        "AND (path < ? OR path >= ?) AND instr(substr(path, ?), ?) > 0 LIMIT 1",
+        (start, end, thumb + os.sep, thumb + _AFTER_SEP, len(start) + 1, os.sep),
+    ).fetchone() is not None
+
+
 def list_directory(
     roots: list[Path],
     connection: sqlite3.Connection,
@@ -484,7 +502,11 @@ def list_directory(
             info = _entry_info(root.name or key, str(index), True, latest, None)
             info["kind"] = "共有フォルダー"
             info["is_root"] = True
-            info["available"] = root.is_dir()
+            try:
+                info["available"] = root.is_dir()
+            except OSError:
+                info["available"] = False
+            info["has_subfolders"] = info["available"] and _root_has_subfolders(connection, key)
             entries.append(info)
         return {"path": "", "entries": entries}
 
@@ -493,6 +515,7 @@ def list_directory(
     key = ledger_key(roots, virtual_path)
     prefix = key + os.sep
     folders: dict[str, int] = {}
+    expandable_folders: set[str] = set()
     files: list[dict] = []
     rows = connection.execute(
         "SELECT path, size, mtime_ns FROM files WHERE path >= ? AND path < ? ORDER BY path",
@@ -500,12 +523,15 @@ def list_directory(
     )
     for path, size, mtime_ns in rows:
         rest = path[len(prefix):]
-        name, separator, _ = rest.partition(os.sep)
+        name, separator, remainder = rest.partition(os.sep)
         if name == THUMB_DIR_NAME:
             continue  # サムネイル置き場は表示しない
         if separator:
             # 配下にファイルがあるフォルダー。更新日時は配下の最新値。
             folders[name] = max(folders.get(name, 0), mtime_ns)
+            child, nested, _ = remainder.partition(os.sep)
+            if nested and child != THUMB_DIR_NAME:
+                expandable_folders.add(name)
         else:
             files.append(
                 _entry_info(name, f"{virtual_path}/{name}", False, mtime_ns, size, starred.get(path))
@@ -515,18 +541,25 @@ def list_directory(
         "SELECT path, mtime_ns FROM dirs WHERE path >= ? AND path < ?", (prefix, key + _AFTER_SEP)
     )
     for path, mtime_ns in dir_rows:
-        name = path[len(prefix):]
-        if os.sep in name or name == THUMB_DIR_NAME or name in folders:
+        name, separator, remainder = path[len(prefix):].partition(os.sep)
+        if name == THUMB_DIR_NAME:
+            continue
+        if separator:
+            if remainder != THUMB_DIR_NAME and os.sep not in remainder:
+                expandable_folders.add(name)
+            continue
+        if name in folders:
             continue
         # 読めなかったフォルダーの印（負の値）は日時なしにする。
         folders[name] = mtime_ns if mtime_ns >= 0 else None
     known_dir = connection.execute("SELECT 1 FROM dirs WHERE path = ?", (key,)).fetchone() is not None
     if not folders and not files and len(parts) > 1 and not known_dir:
         raise ExplorerError("フォルダーが見つかりません", 404)
-    entries = [
-        _entry_info(name, f"{virtual_path}/{name}", True, mtime_ns, None)
-        for name, mtime_ns in folders.items()
-    ]
+    entries = []
+    for name, mtime_ns in folders.items():
+        info = _entry_info(name, f"{virtual_path}/{name}", True, mtime_ns, None)
+        info["has_subfolders"] = name in expandable_folders
+        entries.append(info)
     entries.extend(files)
     return {"path": virtual_path, "entries": entries}
 
@@ -598,14 +631,14 @@ def ledger_sync_removed(connection: sqlite3.Connection, key: str, real_path: Pat
         f"SELECT path FROM files WHERE {_under_condition()}", _under_params(key)
     ).fetchall()
     for (path,) in rows:
-        if not os.path.lexists(str(real_path) + path[len(key):]):
+        if file_ledger.path_missing(str(real_path) + path[len(key):]):
             for table in LEDGER_TABLES:
                 connection.execute(f"DELETE FROM {table} WHERE path = ?", (path,))
     dir_rows = connection.execute(
         f"SELECT path FROM dirs WHERE {_under_condition()}", _under_params(key)
     ).fetchall()
     for (path,) in dir_rows:
-        if not os.path.lexists(str(real_path) + path[len(key):]):
+        if file_ledger.path_missing(str(real_path) + path[len(key):]):
             connection.execute("DELETE FROM dirs WHERE path = ?", (path,))
 
 
@@ -1488,7 +1521,7 @@ def delete_entries(
                     try:
                         stars_remove_under(
                             stars_path, key,
-                            lambda path: not os.path.lexists(str(entry) + path[len(key):]),
+                            lambda path: file_ledger.path_missing(str(entry) + path[len(key):]),
                         )
                     except (OSError, RuntimeError):
                         LOGGER.exception("途中まで削除した項目の★を更新できませんでした: %s", key)
@@ -1604,7 +1637,13 @@ def _move_thumb(entry: Path, target: Path) -> None:
 
 def _copy_file_lenient(src: str, dst: str, *, follow_symlinks: bool = True) -> str:
     """ファイルの中身をコピーし、日時・属性は付けられれば付ける（共有フォルダーでは付けられずEPERMになるため無視）。"""
-    shutil.copyfile(src, dst, follow_symlinks=follow_symlinks)
+    if _s3_path(Path(dst)):
+        if not follow_symlinks and Path(src).is_symlink():
+            raise OSError(errno.EOPNOTSUPP, "S3にはシンボリックリンクを作成できません")
+        with open(src, "rb") as source, open(dst, "xb") as target:
+            shutil.copyfileobj(source, target, CHUNK_SIZE)
+    else:
+        shutil.copyfile(src, dst, follow_symlinks=follow_symlinks)
     try:
         shutil.copystat(src, dst, follow_symlinks=follow_symlinks)
     except OSError:
@@ -1639,6 +1678,35 @@ def _same_device(source: Path, destination_dir: Path) -> bool:
     return os.stat(source.parent).st_dev == os.stat(destination_dir).st_dev
 
 
+def _s3_path(path: Path) -> bool:
+    """指定パスがS3接続の配下かを判定する。"""
+    storage = ExplorerRequestHandler.storage
+    return storage is not None and any(path.is_relative_to(root) for root in storage.remote_roots())
+
+
+def _record_move(connection, source_key: str, target: Path, target_key: str, remote: bool) -> None:
+    """移動先の更新日時が変わるS3だけ、実際の属性で台帳を更新する。"""
+    if not remote:
+        ledger_rename(connection, source_key, target_key)
+        return
+    file_ledger.track_rag_changes(connection)
+    ledger_add_copy(connection, source_key, target, target_key)
+    ledger_delete(connection, source_key)
+
+
+def _follow_move(rag_state_path, connection, source_key: str, target_key: str, remote: bool) -> None:
+    """移動後の属性に合わせて検索登録を引き継ぐ。"""
+    def follow(rag):
+        """S3の移動は新しい属性で登録し、元のパスを外す。"""
+        if remote:
+            rag_state.copy_prefix(rag, source_key, target_key, connection)
+            rag_state.delete_under(rag, source_key)
+        else:
+            rag_state.rename_prefix(rag, source_key, target_key)
+
+    rag_follow(rag_state_path, follow)
+
+
 def _move_path(source: Path, target: Path) -> None:
     """先に実パスのドライブを確かめ、同じなら名前の付け替え、違う（共有をまたぐ）ならコピーしてから元を削除する。
 
@@ -1647,6 +1715,17 @@ def _move_path(source: Path, target: Path) -> None:
     """
     if _same_device(source, target.parent):
         os.rename(source, target)
+        return
+    if _s3_path(source):
+        backend, key = ExplorerRequestHandler.storage.remote(source)
+        is_directory = source.is_dir()
+        versions = backend.snapshot(key, is_directory)
+        if is_directory:
+            _copy_tree_lenient(str(source), str(target))
+        else:
+            with source.open("rb") as reader, target.open("xb") as writer:
+                shutil.copyfileobj(reader, writer, CHUNK_SIZE)
+        backend.remove_snapshot(key, is_directory, versions)
         return
     if source.is_symlink() or not source.is_dir():
         _copy_file_lenient(str(source), str(target), follow_symlinks=False)
@@ -1659,6 +1738,11 @@ def _move_path(source: Path, target: Path) -> None:
 def _restore_move_path(source: Path, target: Path) -> None:
     """元の名前を確保してから移動を戻し、すでにできた別の項目には触れない。"""
     is_dir = source.is_dir() and not source.is_symlink()
+    if _s3_path(source) or _s3_path(target):
+        if target.exists() or target.is_symlink():
+            raise FileExistsError(errno.EEXIST, str(target))
+        _move_path(source, target)
+        return
     if _same_device(source, target.parent):
         if is_dir:
             target.mkdir()
@@ -1752,10 +1836,11 @@ def move_entries(
 
                 rag_follow(rag_state_path, follow_partial)
                 raise
-            ledger_rename(connection, source_key, target_key)
+            remote = _s3_path(source) or _s3_path(target)
+            _record_move(connection, source_key, target, target_key, remote)
             _relocate_marks(connection, marked, target, target_key, new_virtual)
             connection.commit()
-            rag_follow(rag_state_path, lambda rag: rag_state.rename_prefix(rag, source_key, target_key))
+            _follow_move(rag_state_path, connection, source_key, target_key, remote)
             # 親の.thumbにある自分のサムネイル（フォルダーはグリッド用）も移す。
             _move_thumb(source, target)
             if stars_path is not None:
@@ -2081,6 +2166,23 @@ def _operation_stamp(path: Path, *, check_ctime: bool = True) -> str:
     return json.dumps((info.st_dev, info.st_ino, digest.hexdigest()))
 
 
+def _trash_remote(path: Path):
+    """共有設定を使ってS3のゴミ箱対象と実際のキーを取得する。"""
+    return ExplorerRequestHandler.storage.remote(path) if _s3_path(path) else None
+
+
+def _trash_stamp(path: Path) -> str:
+    """S3はオブジェクトの版、ほかの接続先はファイル属性を記録する。"""
+    remote = _trash_remote(path)
+    if remote is None:
+        return _operation_stamp(path, check_ctime=False)
+    storage, name = remote
+    versions = storage.trash_versions(name)
+    if not versions:
+        raise ExplorerError("項目が見つかりません", 404)
+    return json.dumps({"s3": storage.trash_scope(), "objects": versions}, sort_keys=True)
+
+
 def _marks_to_relocate(connection: sqlite3.Connection, source: Path, key: str) -> list[tuple[str, str, bool]]:
     """移動・改名するフォルダー配下のマークと、移動前に変更されていなかった項目を控える。"""
     if not _trash_keys(connection):
@@ -2093,8 +2195,8 @@ def _marks_to_relocate(connection: sqlite3.Connection, source: Path, key: str) -
     for identity, child, stamp in rows:
         relative = child[len(prefix):]
         try:
-            current = _operation_stamp(source / relative, check_ctime=False) == stamp
-        except OSError:
+            current = _trash_stamp(source / relative) == stamp
+        except (ExplorerError, OSError):
             current = False
         marks.append((identity, relative, current))
     return marks
@@ -2108,8 +2210,8 @@ def _relocate_marks(
         stamp = ""
         if current:
             try:
-                stamp = _operation_stamp(target / relative, check_ctime=False)
-            except OSError:
+                stamp = _trash_stamp(target / relative)
+            except (ExplorerError, OSError):
                 pass
         connection.execute(
             "UPDATE trash SET path = ?, virtual_path = ?, stamp = ? WHERE id = ?",
@@ -2205,7 +2307,7 @@ def mark_trash(
                 raise ExplorerError("項目は既にゴミ箱にあります", 409)
             connection.execute(
                 "INSERT INTO trash VALUES (?, ?, ?, ?, ?, ?)",
-                (key, uuid.uuid4().hex, batch, path, _operation_stamp(entry, check_ctime=False), time.time_ns()),
+                (key, uuid.uuid4().hex, batch, path, _trash_stamp(entry), time.time_ns()),
             )
             connection.commit()
             keys.add(key)
@@ -2235,6 +2337,21 @@ def _verify_operation_target(
     return entry
 
 
+def _remove_trashed_s3(storage, name: str, stamp: str) -> None:
+    """旧形式では既存オブジェクトを保護し、版を記録した項目だけを削除する。"""
+    if not stamp.startswith("{"):
+        if storage.trash_versions(name):
+            raise ExplorerError("S3の項目を復元し、もう一度ゴミ箱に入れてください", 409)
+        return
+    saved = json.loads(stamp)
+    if saved.get("s3") != storage.trash_scope():
+        raise ExplorerError("項目の場所が変更されました", 409)
+    versions = saved.get("objects")
+    if not isinstance(versions, dict) or not versions:
+        raise ExplorerError("操作後に項目が変更されました", 409)
+    storage.remove_trash_versions(name, versions)
+
+
 def empty_trash(
     roots: list[Path], connection: sqlite3.Connection, ids: list[str], stars_path: Path, state_path: Path | None,
     report_progress: Callable[[int], None] | None,
@@ -2251,6 +2368,12 @@ def empty_trash(
     for key, identity, path, stamp in rows:
         def remove(entry: Path, virtual: str) -> None:
             """ゴミ箱に入れたときと同じ実体だけを消す。"""
+            remote = _trash_remote(entry)
+            if remote is not None:
+                if ledger_key(roots, virtual) != key:
+                    raise ExplorerError("項目の場所が変更されました", 409)
+                _remove_trashed_s3(*remote, stamp)
+                return
             _verify_operation_target(roots, virtual, key, stamp, allow_missing=True, check_ctime=False)
             if os.path.lexists(entry):
                 _remove(entry)
@@ -2841,17 +2964,18 @@ def rename_entry(
     new_virtual = f"{parent_virtual}/{new_name}"
     old_key, new_key = ledger_key(roots, virtual_path), ledger_key(roots, new_virtual)
     marked = _marks_to_relocate(connection, entry, old_key)
+    remote = _s3_path(entry)
     entry.rename(target)
     # 中の.thumbはフォルダーごと移る。親の.thumbにある自分のサムネイル（フォルダーはグリッド用）を改名する。
     _rename_thumb(entry, target)
     try:
-        ledger_rename(connection, old_key, new_key)
+        _record_move(connection, old_key, target, new_key, remote)
         _relocate_marks(connection, marked, target, new_key, new_virtual)
         connection.commit()
     except sqlite3.Error as error:
         connection.rollback()
         raise ExplorerError(f"名前は変更しましたが、台帳を更新できませんでした: {error}", 500) from error
-    rag_follow(rag_state_path, lambda rag: rag_state.rename_prefix(rag, old_key, new_key))
+    _follow_move(rag_state_path, connection, old_key, new_key, remote)
     if stars_path is not None:
         try:
             stars_rename(stars_path, old_key, new_key)
@@ -4379,7 +4503,7 @@ def sync_state(rag_state_path: Path | None = None) -> dict:
     return result
 
 
-def start_sync(roots: list[Path], ledger_path: Path, rag_state_path: Path | None = None) -> dict:
+def start_sync(roots: list[Path], ledger_path: Path, rag_state_path: Path | None = None, *, full_roots=()) -> dict:
     """台帳の同期を裏で始めて状態を返す。実行中なら新たに始めない。
 
     共有フォルダーが見つからないときは、消えたと誤判定しないよう同期せずエラーにする。
@@ -4391,12 +4515,13 @@ def start_sync(roots: list[Path], ledger_path: Path, rag_state_path: Path | None
         if not _SYNC_STATE["running"]:
             _SYNC_STATE.update(running=True, registering=False, result=None, error="", progress=None)
             threading.Thread(
-                target=_run_sync, args=(list(roots), ledger_path, rag_state_path), name="ledger-sync", daemon=True
+                target=_run_sync, args=(list(roots), ledger_path, rag_state_path),
+                kwargs={"full_roots": tuple(full_roots)} if full_roots else {}, name="ledger-sync", daemon=True
             ).start()
         return dict(_SYNC_STATE)
 
 
-def _run_sync(roots: list[Path], ledger_path: Path, rag_state_path: Path | None = None) -> None:
+def _run_sync(roots: list[Path], ledger_path: Path, rag_state_path: Path | None = None, *, full_roots=()) -> None:
     """台帳を差分更新し、未登録分を含めたRAG登録結果まで状態へ残す。"""
     result, error = None, ""
 
@@ -4419,6 +4544,7 @@ def _run_sync(roots: list[Path], ledger_path: Path, rag_state_path: Path | None 
             result = file_ledger.update_ledger(
                 connection, roots, progress=lambda text: LOGGER.info("同期: %s", text), pause=_wait_operations,
                 check_modified=check_modified, report_progress=report,
+                **({"full_folders": full_roots} if full_roots else {}),
             )
         finally:
             connection.close()
@@ -5419,6 +5545,7 @@ class ExplorerRequestHandler(BaseHTTPRequestHandler):
     """ファイルマネージャー画面のHTTP要求を処理する。"""
 
     roots: list[Path] = []
+    storage = None
     ledger_path: Path = DEFAULT_LEDGER_PATH
     stars_path: Path = DEFAULT_STARS_PATH
     comic_cache_path: Path = DEFAULT_COMIC_CACHE_PATH
@@ -5490,7 +5617,14 @@ class ExplorerRequestHandler(BaseHTTPRequestHandler):
             return
         if url.path == "/api/roots":
             # 検索結果の表示名は設定から取得し、共有先の稼働状態の確認は一覧側に任せる。
-            self._send_json(200, {"names": [root.name or str(root) for root in self.roots]})
+            names = self.storage.names() if self.storage else [root.name or str(root) for root in self.roots]
+            self._send_json(200, {"names": names})
+            return
+        if url.path == "/api/storage/connections":
+            if not self.storage or not self._local_storage_request():
+                self._send_json(403, {"error": "ストレージ設定はNookの動作するPCで開いてください"})
+            else:
+                self._send_json(200, {"connections": self.storage.describe()})
             return
         try:
             item_path = _query_value(query, "path")
@@ -5554,6 +5688,9 @@ class ExplorerRequestHandler(BaseHTTPRequestHandler):
                         data = list_directory(
                             self.roots, connection, _query_value(query, "path"), starred_paths(stars)
                         )
+                        if self.storage and not data["path"]:
+                            for entry, name in zip(data["entries"], self.storage.names()):
+                                entry["name"] = name
                     elif url.path == "/api/all":
                         data = list_all_files(self.roots, connection, starred_paths(stars), _query_value(query, "scope"))
                     else:
@@ -5658,6 +5795,9 @@ class ExplorerRequestHandler(BaseHTTPRequestHandler):
 
     def do_POST(self) -> None:
         """削除・コピー・移動・リネーム・台帳の同期を実行する。"""
+        if self.path == "/api/storage/connections":
+            self._add_storage_connection()
+            return
         if urlsplit(self.path).path in {"/api/uploads/file", "/api/uploads/index", "/api/uploads/undo"}:
             self._handle_dropped_files()
             return
@@ -5725,9 +5865,14 @@ class ExplorerRequestHandler(BaseHTTPRequestHandler):
             return
         if self.path in {"/api/sync", "/api/rag/index"}:
             try:
-                self._send_json(200, start_sync(self.roots, self.ledger_path, self.rag_state_path))
+                if self.storage:
+                    self.storage.restore()
+                options = {"full_roots": self.storage.remote_roots()} if self.storage else {}
+                self._send_json(200, start_sync(self.roots, self.ledger_path, self.rag_state_path, **options))
             except ExplorerError as error:
                 self._send_json(error.status, {"error": str(error)})
+            except OSError:
+                self._send_json(503, {"error": "ストレージの接続を確認できないため、同期を開始できません"})
             return
         if self.path == "/api/repair/batch":
             try:
@@ -5869,6 +6014,31 @@ class ExplorerRequestHandler(BaseHTTPRequestHandler):
             finally:
                 if connection is not None:
                     connection.close()
+
+    def _local_storage_request(self) -> bool:
+        """ストレージ管理はサーバーPCのローカルURLで受け付ける。"""
+        port = self.server.server_port
+        host = self.headers.get("Host", "").lower()
+        return host in {f"localhost:{port}", f"127.0.0.1:{port}", f"[::1]:{port}"}
+
+    def _add_storage_connection(self) -> None:
+        """認証済みの追加要求を処理し、既存ルートの順序を維持する。"""
+        try:
+            if (not self.storage or not self._local_storage_request()
+                    or self.headers.get("Origin") != f"http://{self.headers.get('Host')}"):
+                raise ExplorerError("ストレージ設定はNookの動作するPCで開いてください", 403)
+            if self.headers.get_content_type() != "application/json":
+                raise ExplorerError("操作をJSONで指定してください", 415)
+            body = self._read_json()
+            if not self.storage.authorized(body.get("code")):
+                raise ExplorerError("管理用コードが一致しません", 403)
+            index = self.storage.add(body)
+            type(self).roots = self.storage.roots()
+            self._send_json(201, {"root": str(index), "names": self.storage.names()})
+        except ExplorerError as error:
+            self._send_json(error.status, {"error": str(error)})
+        except (OSError, ValueError) as error:
+            self._send_json(400, {"error": _message(error)})
 
     def _handle_trash_action(self) -> None:
         """確認済みの完全削除、または取り消しを実行する。"""
@@ -6377,7 +6547,7 @@ def main() -> int:
     parser.add_argument("--host", default="127.0.0.1", help="待ち受けアドレス")
     parser.add_argument("--port", type=int, default=8766, help="待ち受けポート")
     parser.add_argument(
-        "--roots", type=Path, default=ROOTS_CONFIG_PATH, help="共有フォルダーを書いた環境ごとの設定（.env）"
+        "--roots", type=Path, default=ROOTS_CONFIG_PATH, help="共有フォルダーを書いた設定ファイル（nook.config.json）"
     )
     parser.add_argument("--ledger", type=Path, default=DEFAULT_LEDGER_PATH, help="ファイル台帳の場所")
     parser.add_argument("--stars", type=Path, default=DEFAULT_STARS_PATH, help="★の保存先（RAG検索と共有）")
@@ -6389,7 +6559,11 @@ def main() -> int:
     )
     arguments = parser.parse_args()
 
-    ExplorerRequestHandler.roots = load_roots(arguments.roots)
+    initial_roots = load_roots(arguments.roots)
+    storage = storage_connections.Connections(arguments.ledger.with_suffix(".storage"), initial_roots, arguments.roots)
+    storage.restore()
+    ExplorerRequestHandler.storage = storage
+    ExplorerRequestHandler.roots = storage.roots()
     ExplorerRequestHandler.ledger_path = arguments.ledger
     ExplorerRequestHandler.stars_path = arguments.stars
     ExplorerRequestHandler.comic_cache_path = arguments.comic_cache

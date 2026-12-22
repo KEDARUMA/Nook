@@ -10,5 +10,6 @@ output/*
 **/__pycache__/
 *.py[cod]
 
-# 環境ごとの設定（共有のマウント・対象フォルダー）。例は .env.example
+# 環境ごとの設定（共有のマウント・対象フォルダー）。
+nook.config.json
 .env

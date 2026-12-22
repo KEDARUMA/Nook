@@ -14,39 +14,40 @@ fi
 SCRIPT_DIR="$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd -P)"
 PROJECT_ROOT="$(cd -- "${SCRIPT_DIR}/.." && pwd -P)"
 LOCK_FILE="${PROJECT_ROOT}/requirements.lock"
-# 定数: 共有のマウントと対象フォルダーを書いた環境ごとの設定（Gitに含めない。例は .env.example）。
-ENV_FILE="${NOOK_ENV_FILE:-${PROJECT_ROOT}/.env}"
+# 関数: Nookと同じ設定ローダーで、マウント先と対象フォルダーを読む。
+read_config() {
+    PYTHONPATH="${PROJECT_ROOT}/src" /usr/bin/python3 -B - "$1" <<'PY'
+import sys
+from rag import env_file
 
-if [[ ! -f "${ENV_FILE}" ]]; then
-    echo "環境ごとの設定がありません: ${ENV_FILE}（.env.example をコピーして書き換えてください）" >&2
-    exit 2
-fi
-
-# 関数: .env から KEY=値 の値を読む（#の行は無視、値を囲む引用符は外す。同じKEYは後の行を使う）。
-read_env() {
-    local key="$1" line value=""
-    while IFS= read -r line || [[ -n "${line}" ]]; do
-        line="${line%$'\r'}"
-        [[ "${line}" =~ ^[[:space:]]*# || "${line}" != *=* ]] && continue
-        [[ "${line%%=*}" == "${key}" ]] && value="${line#*=}"
-    done < "${ENV_FILE}"
-    value="${value#\"}"
-    value="${value%\"}"
-    printf '%s' "${value}"
+if not env_file.ENV_PATH.is_file():
+    sys.exit(f"環境ごとの設定がありません: {env_file.ENV_PATH}（nook.config.example.json をコピーしてください）")
+key = sys.argv[1]
+if not env_file.explorer_roots() and not env_file.storage_entries():
+    sys.exit(f"ストレージの接続先が設定されていません: {env_file.ENV_PATH}")
+if key in ("mount_sources", "mount_targets"):
+    column = 0 if key == "mount_sources" else 1
+    values = [entry[column] for entry in env_file.share_mounts()]
+elif key == "search":
+    values = env_file.search_roots()
+else:
+    values = env_file.explorer_roots()
+print("\x1f".join(map(str, values)))
+PY
 }
 
-# 定数: 入力用Windows共有とWSL内のマウント先（| 区切り、同じ順に対応）と、確認する対象フォルダー。
-IFS='|' read -r -a SHARE_DEVICES <<< "$(read_env SHARE_DEVICES)"
-IFS='|' read -r -a SHARE_MOUNTS <<< "$(read_env SHARE_MOUNTS)"
-IFS='|' read -r -a SEARCH_ROOTS <<< "$(read_env SEARCH_ROOTS)"
-IFS='|' read -r -a EXPLORER_ROOTS <<< "$(read_env EXPLORER_ROOTS)"
+# 定数: 入力用Windows共有とWSL内のマウント先（同じ順に対応）、および検索対象フォルダー。
+share_devices="$(read_config mount_sources)"
+share_mounts="$(read_config mount_targets)"
+search_roots="$(read_config search)"
+file_manager_roots="$(read_config file_manager)"
+IFS=$'\x1f' read -r -a SHARE_DEVICES <<< "${share_devices}"
+IFS=$'\x1f' read -r -a SHARE_MOUNTS <<< "${share_mounts}"
+IFS=$'\x1f' read -r -a SEARCH_TARGETS <<< "${search_roots}"
+IFS=$'\x1f' read -r -a FILE_MANAGER_ROOTS <<< "${file_manager_roots}"
 
-if [[ "${#SHARE_DEVICES[@]}" -eq 0 || "${#SHARE_DEVICES[@]}" -ne "${#SHARE_MOUNTS[@]}" ]]; then
-    echo ".env の SHARE_DEVICES と SHARE_MOUNTS は同じ数だけ書いてください: ${ENV_FILE}" >&2
-    exit 2
-fi
-if [[ "${#SEARCH_ROOTS[@]}" -eq 0 ]]; then
-    echo ".env の SEARCH_ROOTS を書いてください: ${ENV_FILE}" >&2
+if [[ "${#SHARE_DEVICES[@]}" -ne "${#SHARE_MOUNTS[@]}" ]]; then
+    echo "SMB共有の接続元とマウント先の件数が一致しません。" >&2
     exit 2
 fi
 
@@ -57,7 +58,7 @@ fi
 
 export DEBIAN_FRONTEND=noninteractive
 apt-get -qq update
-apt-get -qq install -y python3.12-venv ffmpeg libarchive-tools
+apt-get -qq install -y python3.12-venv ffmpeg libarchive-tools fuse3
 
 if ! id -u "${RAG_USER}" >/dev/null 2>&1; then
     adduser --disabled-password --gecos "" "${RAG_USER}"
@@ -99,7 +100,7 @@ for index in "${!SHARE_DEVICES[@]}"; do
 done
 
 # 検索・ファイルマネージャーの対象フォルダーがマウント後に見えることを確かめる。
-for TARGET_ROOT in "${SEARCH_ROOTS[@]}" "${EXPLORER_ROOTS[@]}"; do
+for TARGET_ROOT in "${SEARCH_TARGETS[@]}" "${FILE_MANAGER_ROOTS[@]}"; do
     if [[ -n "${TARGET_ROOT}" && ! -d "${TARGET_ROOT}" ]]; then
         echo "入力共有の対象フォルダーが見つかりません: ${TARGET_ROOT}" >&2
         exit 2

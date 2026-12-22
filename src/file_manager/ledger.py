@@ -236,6 +236,17 @@ def _walk(folder: Path, failed_dirs: list[str], dir_times: dict[str, int], summa
     return paths
 
 
+def path_missing(path: str | Path) -> bool:
+    """通信や権限のエラーを、ファイルが消えた扱いにしない。"""
+    try:
+        os.lstat(path)
+    except (FileNotFoundError, NotADirectoryError):
+        return True
+    except OSError:
+        return False
+    return False
+
+
 def _record_sync_error(summary: dict, path: str | Path, error: str | OSError) -> None:
     """同期結果に失敗したパスと理由を残す。"""
     summary["errors"].append({"path": str(path), "error": str(error)})
@@ -321,7 +332,7 @@ def _track_sync(
 
 def _full_update(
     connection: sqlite3.Connection, folder: Path, summary: dict, now: str, progress: Callable[[str], None],
-    committer: _Committer, report: _ReportStage,
+    committer: _Committer, report: _ReportStage, *, complete_only: bool = False,
 ) -> list[tuple[Path, int, int]]:
     """フォルダー以下を全件走査して台帳とフォルダーの記録を更新し、調べる動画を返す。
 
@@ -335,6 +346,9 @@ def _full_update(
     progress(f"台帳: {folder} のファイル {len(paths)}件を確認しています…")
     summary["walk_errors"] += len(failed_dirs)
     summary["scanned_dirs"] += len(dir_times)
+    if complete_only and failed_dirs:
+        # オブジェクトの一覧が途中で失敗した場合は以前の登録を使う。
+        return []
 
     known = {
         row[0]: (row[1], row[2])
@@ -353,6 +367,15 @@ def _full_update(
     to_probe: list[tuple[Path, int, int]] = []
     with ThreadPoolExecutor(STAT_WORKERS) as pool:
         checks = _track_sync(pool.map(_stat, paths), len(paths), "files", report)
+        if complete_only:
+            checked = list(checks)
+            failures = [(path, info) for path, info in checked if info is None or isinstance(info, OSError)]
+            for path, error in failures:
+                _record_sync_error(summary, path, error or "走査中にS3オブジェクトが変更されました")
+            if failures:
+                summary["walk_errors"] += len(failures)
+                return []
+            checks = iter(checked)
         for count, (path, stat) in enumerate(checks, 1):
             if count % 5000 == 0:
                 progress(f"台帳: {count}/{len(paths)}件確認")
@@ -534,6 +557,7 @@ def update_ledger(
     pause: Callable[[], None] | None = None,
     check_modified: Callable[[str], bool] | None = None,
     report_progress: Callable[[Path, str, int, int | None], None] | None = None,
+    full_folders: Iterable[Path] = (),
 ) -> dict:
     """フォルダー以下の台帳を差分更新し、件数の集計を返す。
 
@@ -551,6 +575,7 @@ def update_ledger(
     }
     now = datetime.now(timezone.utc).isoformat(timespec="seconds")
     committer = _Committer(connection, pause)
+    forced_full = set(full_folders)
     for folder in folders:
         folder = Path(folder)
 
@@ -560,9 +585,10 @@ def update_ledger(
                 report_progress(folder, stage, done, total)
 
         report("prepare", 0, None)
-        if full or str(folder) not in _known_dirs(connection, folder):
+        if full or folder in forced_full or str(folder) not in _known_dirs(connection, folder):
             summary["full_scans"] += 1
-            to_probe = _full_update(connection, folder, summary, now, progress, committer, report)
+            to_probe = _full_update(connection, folder, summary, now, progress, committer, report,
+                                    complete_only=folder in forced_full)
         else:
             to_probe = _dir_update(connection, folder, summary, now, progress, committer, check_modified, report)
 

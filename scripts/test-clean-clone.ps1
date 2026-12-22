@@ -179,11 +179,22 @@ function Invoke-TestWorker {
         if (-not (Test-Path -LiteralPath "$sharePath\rag-test-data\beach.jpg" -PathType Leaf)) {
             throw 'テストユーザーから一時共有上のサンプルを確認できません。'
         }
-        Copy-Item -LiteralPath (Join-Path $clone '.env.example') -Destination (Join-Path $clone '.env')
-        Add-Content -LiteralPath (Join-Path $clone '.env') -Encoding ascii -Value @(
-            '', "SHARE_DEVICES=//localhost/$ShareName", "SHARE_MOUNTS=$mount",
-            "SEARCH_ROOTS=$mount/rag-test-data", "EXPLORER_ROOTS=$mount/rag-test-data"
-        )
+        if (Test-Path -LiteralPath (Join-Path $clone 'nook.config.example.json')) {
+            [ordered]@{
+                STORAGE_CONNECTIONS = @([ordered]@{
+                    kind = 'smb'
+                    source = "//localhost/$ShareName"
+                    mount = $mount
+                    roots = @('rag-test-data')
+                })
+            } | ConvertTo-Json -Depth 5 | Set-Content -LiteralPath (Join-Path $clone 'nook.config.json') -Encoding utf8
+        } else {
+            Copy-Item -LiteralPath (Join-Path $clone '.env.example') -Destination (Join-Path $clone '.env')
+            Add-Content -LiteralPath (Join-Path $clone '.env') -Encoding ascii -Value @(
+                '', "SHARE_DEVICES=//localhost/$ShareName", "SHARE_MOUNTS=$mount",
+                "SEARCH_ROOTS=$mount/rag-test-data", "EXPLORER_ROOTS=$mount/rag-test-data"
+            )
+        }
         & (Join-Path $clone 'scripts\recreate.ps1')
         Assert-FreeMemory 4096
         $wslClone = '/mnt/' + $clone.Substring(0, 1).ToLowerInvariant() + '/' + $clone.Substring(3).Replace('\', '/')

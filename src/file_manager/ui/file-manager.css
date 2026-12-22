@@ -1145,6 +1145,10 @@ body.sidebar-open .explorer {
   background: var(--hover);
 }
 
+.tree-row.drag-source {
+  opacity: 0.5;
+}
+
 .tree-toggle {
   flex: none;
   width: 24px;
@@ -1164,6 +1168,11 @@ body.sidebar-open .explorer {
 
 .tree-toggle.empty {
   visibility: hidden;
+}
+
+.tree-name[aria-disabled="true"] {
+  color: var(--muted);
+  cursor: default;
 }
 
 /* 長い名前は最大2行で折り返し、収まらない分だけ末尾を…にする（似た名前を見分けるため）。 */
@@ -2850,6 +2859,12 @@ body.view-grid .file-table tbody tr.folder-thumb .thumb {
 .settings-group legend {
   padding: 0 4px;
   color: var(--text-sub);
+}
+
+.storage-fields:not([hidden]),
+.storage-fields label:not([hidden]) {
+  display: grid;
+  gap: 6px;
 }
 
 .settings-choice {

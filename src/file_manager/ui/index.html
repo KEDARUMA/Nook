@@ -469,6 +469,34 @@
             <input id="similarity-threshold" name="similarity-threshold" class="settings-number" type="number" inputmode="decimal" min="0" max="1" step="any" required />
           </label>
         </fieldset>
+        <fieldset id="storage-settings" class="settings-group" hidden>
+          <legend>ストレージ接続</legend>
+          <button id="storage-settings-button" type="button">ストレージを追加</button>
+        </fieldset>
+      </form>
+    </dialog>
+    <dialog id="storage-dialog" class="dialog info-dialog">
+      <form id="storage-form">
+        <div class="info-head">
+          <h2>ストレージ接続</h2>
+          <button type="button" class="info-close" aria-label="閉じる" data-storage-close><svg class="overlay-icon" data-icon="close" aria-hidden="true"></svg></button>
+        </div>
+        <ul id="storage-connections"></ul>
+        <fieldset class="settings-group storage-fields">
+          <legend>接続先を追加</legend>
+          <label>接続方式<select name="kind"><option value="local">ローカル</option><option value="smb">SMB</option><option value="s3">Amazon S3</option></select></label>
+          <label>表示名<input name="label" maxlength="80"></label>
+          <label id="storage-path">フォルダーのパス<input name="path" required placeholder="D:\Videos"></label>
+          <div id="storage-s3" class="storage-fields" hidden>
+            <label>バケット<input name="bucket" disabled></label>
+            <label>プレフィックス<input name="prefix" disabled></label>
+            <label>AWSリージョン<input name="region" disabled placeholder="ap-northeast-1"></label>
+            <label>AWSプロファイル<input name="profile" disabled></label>
+          </div>
+          <label>管理用コード<input name="code" type="password" required autocomplete="off"></label>
+          <button type="submit">追加</button>
+        </fieldset>
+        <p id="storage-status" class="status" role="status"></p>
       </form>
     </dialog>
     <!-- コピー・移動の宛先をサイドバーと同じフォルダーツリーから選ぶ -->

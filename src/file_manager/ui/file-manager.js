@@ -2065,16 +2065,21 @@ async function transferEntries(paths, mode, destination = state.destination) {
   try {
     const data = await callApi(api, { sources: paths, destination });
     const succeeded = data.results.filter((result) => result.ok);
+    const current = parseHash();
+    let nextPath = current.path;
     if (mode === "move") {
       for (const result of succeeded) {
         state.checked.delete(result.path);
         followDestination(result.path, result.new_path);
+        if (current.mode === "folder") nextPath = replacePathPrefix(nextPath, result.path, result.new_path);
       }
     }
-    // フォルダーが増減するのでツリーも読み直す。
-    if (succeeded.length) invalidateTree();
-    if (mode === "move") await refreshAfterFileOperation(grouping, succeeded, "移動済み");
+    // 途中で失敗しても宛先にフォルダーができることがあるため、ツリーを読み直す。
+    if (data.results.length) invalidateTree();
+    if (nextPath !== current.path) location.hash = pathToHash(nextPath);
+    else if (mode === "move") await refreshAfterFileOperation(grouping, succeeded, "移動済み");
     else await loadView();
+    renderTree();
     reportResults(data.results, label);
     return succeeded;
   } catch (error) {
@@ -2288,6 +2293,7 @@ async function addFolder(parentPath) {
     const data = await callApi("/api/mkdir", { path: parentPath, name });
     // ツリー全体ではなく親だけ読み直し、親と上位を開いて新しいフォルダーをすぐ見せる。
     tree.children.delete(parentPath);
+    tree.loading.delete(parentPath);
     for (const path of [...ancestorPaths(parentPath), parentPath]) {
       if (path) tree.expanded.add(path);
     }
@@ -4448,6 +4454,71 @@ elements.settingsButton.addEventListener("click", () => {
   showDialog(elements.settingsDialog);
 });
 
+// 定数: サーバーPCでだけ表示するストレージの登録フォーム。
+const storageDialog = document.getElementById("storage-dialog");
+const storageForm = document.getElementById("storage-form");
+const storageStatus = document.getElementById("storage-status");
+const storageList = document.getElementById("storage-connections");
+document.getElementById("storage-settings").hidden = !["localhost", "127.0.0.1", "[::1]"].includes(location.hostname);
+
+// 関数: 接続方式に必要な入力欄だけを表示する。
+function renderStorageFields() {
+  const isS3 = storageForm.elements.kind.value === "s3";
+  document.getElementById("storage-path").hidden = isS3;
+  storageForm.elements.path.disabled = isS3;
+  const awsFields = document.getElementById("storage-s3");
+  awsFields.hidden = !isS3;
+  for (const input of awsFields.querySelectorAll("input")) input.disabled = !isS3;
+  storageForm.elements.bucket.required = isS3;
+}
+
+// 関数: 既存の接続先と接続状態を設定画面に表示する。
+async function loadStorageConnections() {
+  const { connections } = await callApi("/api/storage/connections", undefined, { background: true });
+  storageList.replaceChildren(...connections.map(({ label, kind, online }) => {
+    const row = document.createElement("li");
+    const protocol = { local: "ローカル", smb: "SMB", s3: "Amazon S3" }[kind];
+    row.textContent = `${label}${protocol ? ` (${nookText(protocol)})` : ""}${online === false ? ` ${nookText("未接続")}` : ""}`;
+    return row;
+  }));
+}
+
+document.getElementById("storage-settings-button").addEventListener("click", async () => {
+  elements.settingsDialog.close();
+  storageStatus.textContent = "";
+  renderStorageFields();
+  showDialog(storageDialog);
+  try {
+    await loadStorageConnections();
+  } catch (error) {
+    storageStatus.textContent = nookMessage(error.message);
+  }
+});
+storageDialog.querySelector("[data-storage-close]").addEventListener("click", () => storageDialog.close());
+storageForm.elements.kind.addEventListener("change", renderStorageFields);
+storageForm.addEventListener("submit", async (event) => {
+  event.preventDefault();
+  const button = storageForm.querySelector('button[type="submit"]');
+  if (button.disabled) return;
+  button.disabled = true;
+  storageStatus.textContent = nookText("接続を確認中…");
+  try {
+    const body = Object.fromEntries(new FormData(storageForm));
+    const result = await callApi("/api/storage/connections", body, { background: true });
+    state.rootNames = result.names;
+    storageForm.reset();
+    renderStorageFields();
+    renderTree();
+    await loadStorageConnections();
+    storageStatus.textContent = nookText("ストレージを追加しました。同期すると一覧と検索に反映されます。");
+  } catch (error) {
+    storageStatus.textContent = nookMessage(error.message);
+  } finally {
+    storageForm.elements.code.value = "";
+    button.disabled = false;
+  }
+});
+
 // 関数: 画面幅やタッチ機能ではなく、スマホのOSを見て案内の種類を選ぶ。
 function homeScreenPlatform(userAgent, mobile) {
   if (/\biPhone\b|\biPod\b/i.test(userAgent)) return "iphone";
@@ -4949,11 +5020,11 @@ function writeSetting(key, value) {
   }
 }
 
-// 状態: 読み込んだ子フォルダー（パス→[{name, path}]）・展開中のパス・読み込み中のパス。
+// 状態: 読み込んだ子フォルダー・展開中のパス・パスごとの読み込み識別子。
 const tree = {
   children: new Map(),
   expanded: new Set(), // ページを開くたびに全部閉じた状態から始め、今いるフォルダーだけ開く（保存した状態は使わない）
-  loading: new Set(),
+  loading: new Map(),
 };
 
 // 関数: 展開状態を保存する。
@@ -4970,17 +5041,20 @@ function ancestorPaths(path) {
 // 関数: フォルダーの子フォルダーを読む（開いたときだけ。読めたらツリーを描き直す）。
 async function loadTreeChildren(path) {
   if (tree.children.has(path) || tree.loading.has(path)) return;
-  tree.loading.add(path);
+  const request = Symbol();
+  tree.loading.set(path, request);
+  let children;
   try {
     const response = await fetch(`/api/list?path=${encodeURIComponent(path)}`);
     const data = await response.json().catch(() => ({}));
     if (!response.ok) throw new Error(nookMessage(data.error) || nookText`通信エラー (${response.status})`);
-    tree.children.set(path, folderChildren(data.entries || []));
+    children = folderChildren(data.entries || []);
   } catch {
-    tree.children.set(path, []); // 読めないフォルダーは空として扱う（次に読み直すまで）
-  } finally {
-    tree.loading.delete(path);
+    children = []; // 読めないフォルダーは空として扱う（次に読み直すまで）
   }
+  if (tree.loading.get(path) !== request) return;
+  tree.loading.delete(path);
+  tree.children.set(path, children);
   renderTree();
   renderFolderPicker();
 }
@@ -4989,7 +5063,7 @@ async function loadTreeChildren(path) {
 function folderChildren(entries) {
   return entries
     .filter((entry) => entry.is_dir && !(entry.is_root && !entry.available))
-    .map((entry) => ({ name: entry.name, path: entry.path }))
+    .map((entry) => ({ name: entry.name, path: entry.path, hasSubfolders: entry.has_subfolders }))
     .sort((left, right) => compareValues(naturalNameKey(left.name), naturalNameKey(right.name)));
 }
 
@@ -5006,6 +5080,7 @@ function compareValues(left, right) {
 // 関数: 読み込み済みのツリーの内容を捨てて読み直す（コピー・移動・削除・リネームの後）。
 function invalidateTree() {
   tree.children.clear();
+  tree.loading.clear();
 }
 
 // 関数: ツリーを描き直す。展開中で未読み込みのフォルダーは読み込みを始める。
@@ -5040,7 +5115,8 @@ function buildTreeNode(node, depth, view = sidebarTreeView) {
   item.setAttribute("role", "treeitem");
   const expanded = view.expanded.has(node.path);
   const children = tree.children.get(node.path);
-  if (expanded) item.setAttribute("aria-expanded", "true");
+  const hasSubfolders = children ? children.length > 0 : node.hasSubfolders;
+  if (hasSubfolders) item.setAttribute("aria-expanded", String(expanded));
 
   const row = document.createElement("div");
   row.className = "tree-row";
@@ -5055,8 +5131,8 @@ function buildTreeNode(node, depth, view = sidebarTreeView) {
   toggle.className = "tree-toggle";
   toggle.append(createIcon("chevron_right", "tree-toggle-icon"));
   toggle.classList.toggle("expanded", expanded);
-  // 読み込んで子が無いと分かったフォルダーは＞を出さない。
-  toggle.classList.toggle("empty", Array.isArray(children) && children.length === 0);
+  // 初回は一覧APIの判定を使い、展開後は読み込んだ子と一致させる。
+  toggle.classList.toggle("empty", !hasSubfolders);
   toggle.setAttribute("aria-label", expanded ? nookText`${node.name}を折り畳む` : nookText`${node.name}を展開`);
   toggle.addEventListener("click", (event) => {
     event.stopPropagation();
@@ -5066,6 +5142,7 @@ function buildTreeNode(node, depth, view = sidebarTreeView) {
   const name = document.createElement("span");
   name.className = "tree-name";
   name.textContent = node.name;
+  if (view.canSelect && !view.canSelect(node.path)) name.setAttribute("aria-disabled", "true");
   row.append(toggle, name);
   row.addEventListener("click", () => view.select(node.path));
   item.append(row);
@@ -5104,17 +5181,19 @@ let folderPickerView = null;
 
 // 関数: サイドバーと同じツリーをモーダルで出す。毎回すべて閉じた状態から始め、サイドバーの開閉状態とは連動しない。
 // フォルダー名は指定された選択処理に渡す。既定は宛先に設定してafterChosenを実行する。
-function openFolderPicker(title, afterChosen, chooseFolder = null) {
+function openFolderPicker(title, afterChosen, chooseFolder = null, { allowAll = Boolean(chooseFolder), canSelect } = {}) {
   folderPickerView = {
     expanded: new Set(),
     showCurrent: false,
     showDestination: !chooseFolder,
+    canSelect,
     toggle(path) {
       if (this.expanded.has(path)) this.expanded.delete(path);
       else this.expanded.add(path);
       renderFolderPicker();
     },
     select(path) {
+      if (canSelect && !canSelect(path)) return;
       elements.folderPickerDialog.close("chosen");
       if (chooseFolder) {
         chooseFolder(path);
@@ -5126,7 +5205,7 @@ function openFolderPicker(title, afterChosen, chooseFolder = null) {
     },
   };
   elements.folderPickerTitle.textContent = title;
-  elements.folderPickerRoot.hidden = !chooseFolder;
+  elements.folderPickerRoot.hidden = !allowAll;
   elements.folderPickerTree.scrollTop = 0;
   renderFolderPicker();
   showDialog(elements.folderPickerDialog).then(() => {
@@ -5458,12 +5537,13 @@ document.addEventListener("drop", (event) => {
 });
 
 // 関数: 読み込み済みのサムネイルを優先し、用意できるまでは種類アイコンを表示する。
-function dragPreviewCard(entry) {
+function dragPreviewCard(entry, { iconOnly = false } = {}) {
   const card = document.createElement("div");
   card.className = "drag-preview-card";
   const icon = entry.is_dir ? kindIcon(entry) : fileTypeIcon(entry, "drag-preview-type");
   icon.classList.add("drag-preview-type");
   card.append(icon);
+  if (iconOnly) return card;
 
   const visible = elements.body.querySelector(`tr[data-path="${CSS.escape(entry.path)}"] img.thumb`);
   const cached = visible?.complete && visible.naturalWidth ? visible.currentSrc : "";
@@ -5484,13 +5564,14 @@ function dragPreviewCard(entry) {
   return card;
 }
 
-// 関数: ドラッグを始め、一覧の順にサムネイルを重ねて表示する。
-function startDrag(paths, x, y, cancel, copy = false) {
+// 関数: ドラッグを始める。一覧にないツリーの項目はフォルダーアイコンを表示する。
+function startDrag(paths, x, y, cancel, copy = false, treeRow = null) {
   const stack = document.createElement("div");
   stack.className = "drag-preview-stack";
   for (const path of paths.slice(0, DRAG_PREVIEW_LIMIT)) {
     const entry = state.entries.find((item) => item.path === path);
     if (entry) stack.append(dragPreviewCard(entry));
+    else if (treeRow) stack.append(dragPreviewCard({ path, name: treeRow.title, is_dir: true }, { iconOnly: true }));
   }
   const preview = stack.firstElementChild ?? stack;
   const operation = document.createElement("span");
@@ -5501,7 +5582,7 @@ function startDrag(paths, x, y, cancel, copy = false) {
   preview.append(operation, copyBadge);
   const label = document.createElement("span");
   label.className = paths.length === 1 ? "drag-preview-name" : "drag-preview-count";
-  label.textContent = paths.length === 1 ? lastName(paths[0]) : nookText`${paths.length}件`;
+  label.textContent = paths.length === 1 ? (treeRow?.title || lastName(paths[0])) : nookText`${paths.length}件`;
   sidebar.ghost.replaceChildren(stack, label);
   sidebar.ghost.hidden = false;
   const previewRect = preview.getBoundingClientRect();
@@ -5509,11 +5590,12 @@ function startDrag(paths, x, y, cancel, copy = false) {
   const anchorX = previewRect.left + previewRect.width / 2 - ghostRect.left;
   const anchorY = previewRect.bottom - ghostRect.top - DRAG_PREVIEW_OVERLAP;
   const sourcePaths = new Set(paths);
-  drag = { paths, sourcePaths, x, y, target: null, timer: null, anchorX, anchorY, cancel, operation, copyBadge };
+  drag = { paths, sourcePaths, x, y, target: null, timer: null, anchorX, anchorY, cancel, operation, copyBadge, treeRow };
   updateDragMode(copy);
   for (const row of elements.body.rows) {
     if (sourcePaths.has(row.dataset.path)) row.classList.add("drag-source");
   }
+  treeRow?.classList.add("drag-source");
   document.body.classList.add("dragging");
   moveDrag(x, y);
   drag.timer = requestAnimationFrame(autoScrollDrag);
@@ -5571,6 +5653,7 @@ function endDrag(drop) {
   sidebar.ghost.replaceChildren();
   document.body.classList.remove("dragging");
   for (const row of elements.body.querySelectorAll("tr.drag-source")) row.classList.remove("drag-source");
+  drag.treeRow?.classList.remove("drag-source");
   drag = null;
   dragSuppressClickUntil = performance.now() + 400;
   if (drop && target) transferEntries(paths, mode, target.dataset.path);
@@ -5594,14 +5677,8 @@ for (const type of ["keydown", "keyup"]) {
   }, true);
 }
 
-// イベント: マウスは押してそのまま動かすとつかむ。
-elements.body.addEventListener("mousedown", (event) => {
-  // Shiftを押しながらのドラッグは範囲選択の四角にする（移動のドラッグは始めない）。
-  if (event.shiftKey) return;
-  if (event.button !== 0 || event.target.closest("input, button, a")) return;
-  const row = event.target.closest("tr[data-path]");
-  const paths = row && dragPathsFor(row);
-  if (!paths) return;
+// 関数: 一覧とサイドバーで共通のマウスドラッグを監視する。
+function prepareMouseDrag(event, paths, treeRow = null) {
   const startX = event.clientX;
   const startY = event.clientY;
   const move = (moveEvent) => {
@@ -5611,13 +5688,14 @@ elements.body.addEventListener("mousedown", (event) => {
     }
     if (!drag && Math.hypot(moveEvent.clientX - startX, moveEvent.clientY - startY) < DRAG_MOUSE_THRESHOLD) return;
     if (!drag) {
-      startDrag(paths, moveEvent.clientX, moveEvent.clientY, () => finish(false), moveEvent.ctrlKey);
+      startDrag(paths, moveEvent.clientX, moveEvent.clientY, () => finish(false), moveEvent.ctrlKey, treeRow);
       return;
     }
     updateDragMode(moveEvent.ctrlKey);
     moveDrag(moveEvent.clientX, moveEvent.clientY);
   };
   const up = (upEvent) => {
+    if (upEvent.button !== 0) return;
     if (drag) {
       updateDragMode(upEvent.ctrlKey);
       moveDrag(upEvent.clientX, upEvent.clientY);
@@ -5631,6 +5709,22 @@ elements.body.addEventListener("mousedown", (event) => {
   };
   document.addEventListener("mousemove", move);
   document.addEventListener("mouseup", up);
+}
+
+// イベント: 一覧のマウスドラッグ。Shiftは範囲選択に使う。
+elements.body.addEventListener("mousedown", (event) => {
+  if (event.shiftKey || event.button !== 0 || event.target.closest("input, button, a")) return;
+  const row = event.target.closest("tr[data-path]");
+  const paths = row && dragPathsFor(row);
+  if (paths) prepareMouseDrag(event, paths);
+});
+
+// イベント: サイドバーで押したフォルダーをドラッグ元にする。
+sidebar.tree.addEventListener("mousedown", (event) => {
+  if (event.button !== 0 || event.sourceCapabilities?.firesTouchEvents ||
+      state.mode === "trash" || event.target.closest("button, a, input")) return;
+  const row = event.target.closest(".tree-row[data-path]");
+  if (row?.dataset.path.includes("/")) prepareMouseDrag(event, [row.dataset.path], row);
 });
 
 // 状態: Shift＋ドラッグの範囲選択（始点はページ上の座標）。
@@ -5873,9 +5967,21 @@ sidebar.tree.addEventListener(
   true,
 );
 
-// 関数: サイドバーのフォルダーのメニュー（宛先にする／解除・追加・名前の変更・削除）を指定の位置に出す（共有フォルダー自体は宛先・変更・削除不可）。
+// 関数: サイドバーのフォルダーのコピー・移動先を選ぶ。
+function openTreeTransfer(path, mode) {
+  const title = mode === "move" ? nookText("移動先を選ぶ") : nookText("コピー先を選ぶ");
+  const parent = path.slice(0, path.lastIndexOf("/"));
+  openFolderPicker(title, null, (destination) => transferEntries([path], mode, destination), {
+    allowAll: false,
+    canSelect: (destination) => destination !== path && !destination.startsWith(`${path}/`) &&
+      (mode !== "move" || destination !== parent),
+  });
+}
+
+// 関数: サイドバーのフォルダーのメニューを指定の位置に出す。
 function openTreeMenu(path, x, y) {
   const isDestination = state.destination === path;
+  const isRoot = !path.includes("/");
   const item = !path.includes("/")
     ? { label: nookText("共有フォルダー自体は宛先にできません"), disabled: true }
     : {
@@ -5888,6 +5994,8 @@ function openTreeMenu(path, x, y) {
   openDestMenu(
     [
       item,
+      { label: TRANSFER_MODES.copy.label, disabled: state.mode === "trash", run: () => openTreeTransfer(path, "copy") },
+      { label: TRANSFER_MODES.move.label, disabled: isRoot || state.mode === "trash", run: () => openTreeTransfer(path, "move") },
       { label: nookText("フォルダーを追加"), run: () => addFolder(path) },
       // 共有フォルダー自体はリネーム・削除できない。
       {
