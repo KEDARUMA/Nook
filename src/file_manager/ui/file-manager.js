@@ -72,6 +72,7 @@ const elements = {
   folderPickerRoot: document.getElementById("folder-picker-root"),
   searchTabs: document.getElementById("search-tabs"),
   searchResultStatus: document.getElementById("search-result-status"),
+  searchResultSpinner: document.getElementById("search-result-spinner"),
   searchResultMessage: document.getElementById("search-result-message"),
   repairBatchButton: document.getElementById("repair-batch-button"),
   splitBatchButton: document.getElementById("split-batch-button"),
@@ -188,6 +189,7 @@ const state = {
   nameEntries: [],
   contentEntries: [],
   contentStatus: "done",
+  contentProgress: null,
   nameSearchFailed: false,
   nameTruncated: false,
   // 検索結果で列見出しの並べ替えを使ったか（使うまでは内容をスコア順に並べる）。
@@ -1716,6 +1718,7 @@ async function loadView({ background = false } = {}) {
       state.nameSearchFailed = Boolean(shared?.nameSearchFailed);
       state.contentEntries = shared?.contentEntries ?? [];
       state.contentStatus = shared?.contentStatus ?? "loading";
+      state.contentProgress = null;
       if (shared && changedView) restoreSearchPresentation(hash, shared);
       state.entries = searchTabEntries();
     } else {
@@ -1743,6 +1746,7 @@ async function loadView({ background = false } = {}) {
       state.contentEntries = [];
       // ファイル名検索に失敗しても、内容検索は続ける。
       state.contentStatus = sharedSearchId === null ? "loading" : "error";
+      state.contentProgress = null;
     }
     showStatus(nookMessage(error.message), true);
   }
@@ -1854,13 +1858,6 @@ async function loadContentResults() {
   contentSearchRequest = controller;
   const isCurrent = () => !signal.aborted && token === state.searchToken && state.path === viewPath
     && location.hash === viewPath && state.similarGroups === null;
-  const searchLabel = nookText("検索中…");
-  const busy = { label: searchLabel, progress: null };
-  const endBusy = beginBusy(busy);
-  const stages = {
-    model: nookText("モデルを読み込み中"), embedding: nookText("エンベディング中"), vectors: nookText("ベクトル読込中"),
-    scope: nookText("対象を集計中"), compare: nookText("比較中"), finish: nookText("結果整理中"),
-  };
   let stopProgress;
   let data = null;
   let errorMessage = "";
@@ -1886,9 +1883,8 @@ async function loadContentResults() {
       params.set("progress_id", ticket.id);
       stopProgress = watchProgress(`/api/comparisons/status?${new URLSearchParams({ id: ticket.id })}`, (progress) => {
         if (!isCurrent()) return;
-        busy.label = stages[progress.stage] ?? searchLabel;
-        busy.progress = progress;
-        renderBusyProgress();
+        state.contentProgress = progress;
+        renderSearchResultStatus();
       });
     }
     const response = await fetch(`${endpoint}?${params}`, { signal });
@@ -1899,7 +1895,6 @@ async function loadContentResults() {
     errorMessage = nookMessage(error.message) || nookText("内容検索に失敗しました");
   } finally {
     stopProgress?.();
-    endBusy();
     if (contentSearchRequest === controller) contentSearchRequest = null;
   }
   if (!isCurrent()) return false;
@@ -1914,19 +1909,26 @@ async function loadContentResults() {
   return true;
 }
 
-// 関数: 検索終了後に失敗または0件を結果欄に表示する。
+// 関数: 検索中・失敗・0件を結果欄に表示し、検索の進捗をスピナーに添える。
 function renderSearchResultStatus() {
   const search = isSearchMode() && state.similarGroups === null;
   const loading = search && state.contentStatus === "loading";
   const contentFailed = search && state.contentStatus === "error" && state.searchTab !== "name";
   const nameFailed = search && state.nameSearchFailed && state.searchTab !== "content";
   const empty = search && state.entries.length === 0;
-  const message = loading ? ""
+  const message = loading ? nookText("検索中…")
     : contentFailed || nameFailed ? nookText("検索に失敗しました")
       : empty ? nookText("一致する項目はありません")
         : state.mode === "trash" && !state.entries.length ? nookText("ゴミ箱は空です") : "";
   elements.searchResultStatus.hidden = !message;
+  elements.searchResultSpinner.parentElement.hidden = !loading;
   if (elements.searchResultMessage.textContent !== message) elements.searchResultMessage.textContent = message;
+  const labels = {
+    model: nookText("モデルを読み込み中"), embedding: nookText("エンベディング中"), vectors: nookText("ベクトル読込中"),
+    scope: nookText("対象を集計中"), compare: nookText("比較中"), finish: nookText("結果整理中"),
+  };
+  const progress = state.contentProgress;
+  setSpinnerLabel(elements.searchResultSpinner, loading ? progressLabel(labels[progress?.stage] ?? message, progress) : "");
 }
 
 // 関数: タブ・結果の変化を一覧へ反映する（描いた行数は保つ）。

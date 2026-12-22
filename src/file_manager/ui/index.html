@@ -120,6 +120,11 @@
 
     <main class="explorer">
       <div id="search-result-status" class="search-result-status" hidden>
+        <div class="search-result-progress" hidden>
+          <button id="search-result-spinner" class="sync-spinner" type="button" aria-label="処理の進捗"
+                  aria-controls="search-result-progress" data-spinner-progress></button>
+          <span id="search-result-progress" class="spinner-hint"></span>
+        </div>
         <span id="search-result-message" role="status"></span>
       </div>
       <table class="file-table">

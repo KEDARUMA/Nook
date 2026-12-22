@@ -2557,6 +2557,15 @@ body.view-grid .file-table tbody tr.folder-thumb .thumb {
   text-align: center;
 }
 
+.search-result-progress {
+  position: relative;
+}
+
+.search-result-progress .sync-spinner:not([hidden]) {
+  width: 32px;
+  min-height: 32px;
+}
+
 .search-tabs button {
   flex: 0 0 auto;
   min-height: 32px;
