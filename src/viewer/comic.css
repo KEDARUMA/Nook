@@ -223,18 +223,13 @@
   }
 }
 
-/* スマホ縦持ちの画像・電子書籍は、閲覧操作と送りボタンを画面中央に揃える。 */
+/* スマホ縦持ちの画像・電子書籍は、送りボタンを狭い画面に収める。 */
 @media (pointer: coarse) and (orientation: portrait) {
   .media-overlay.comic-overlay:is(.comic-images, .comic-ebook) {
     /* 狭い画面でも中央の操作と左右の送りボタンの間隔を保つ。 */
     --comic-portrait-nav-size: clamp(32px, calc((100vw - 148px) / 4), 56px);
     --comic-portrait-page-offset: calc(52px + var(--comic-portrait-nav-size) / 2);
     --comic-portrait-content-offset: calc(var(--comic-portrait-page-offset) + var(--comic-portrait-nav-size) + 8px);
-
-    .comic-card {
-      top: 50%;
-      transform: translate(-50%, -50%);
-    }
 
     .overlay-nav {
       width: var(--comic-portrait-nav-size);
@@ -250,24 +245,36 @@
     .overlay-nav-next { transform: translate(calc(-50% + var(--comic-portrait-content-offset)), -50%); }
     .comic-page-prev { transform: translate(calc(-50% - var(--comic-portrait-page-offset)), -50%); }
     .comic-page-next { transform: translate(calc(-50% + var(--comic-portrait-page-offset)), -50%); }
+  }
+}
 
-    /* 全画面切り替えが使える場合は、中央の操作列の上に置く。 */
-    .comic-menu-fullscreen {
-      position: absolute;
-      bottom: calc(100% + 8px);
-      left: 50%;
-      transform: translateX(-50%);
-    }
+/* スマホの画像は、前後の画像送りと同じ高さにフィットだけを置く。 */
+@media (pointer: coarse) {
+  .media-overlay.comic-overlay.comic-images .comic-card {
+    top: 50%;
+    transform: translate(-50%, -50%);
+  }
+
+  .media-overlay.comic-overlay.comic-images .comic-menu-fullscreen {
+    position: absolute;
+    bottom: calc(100% + 8px);
+    left: 50%;
+    transform: translateX(-50%);
   }
 
   .comic-images .comic-menu-tapArea {
     display: none;
   }
+}
 
-  .comic-ebook .comic-card {
+/* 電子書籍の中央操作は縦横とも3段にし、文字サイズの段を送りボタンの高さに揃える。 */
+@media (pointer: coarse) {
+  .media-overlay.comic-overlay.comic-ebook .comic-card {
+    top: 50%;
     display: grid;
     grid-template-areas: "spread fit" "smaller larger" "pages tap";
     row-gap: 10px;
+    transform: translate(-50%, -50%);
   }
 
   .comic-ebook .ebook-menu-row {
@@ -280,15 +287,19 @@
   .comic-ebook .comic-menu-fontLarger { grid-area: larger; }
   .comic-ebook .comic-menu-pages { grid-area: pages; }
   .comic-ebook .comic-menu-tapArea { grid-area: tap; }
+
+  /* 全画面切り替えが使える場合は、3段の上に置く。 */
+  .media-overlay.comic-overlay.comic-ebook .comic-menu-fullscreen {
+    position: absolute;
+    bottom: calc(100% + 8px);
+    left: 50%;
+    transform: translateX(-50%);
+  }
 }
 
-/* 横持ちのコミックは、ページ送りの間に閲覧操作を2段で並べる。 */
-@media (pointer: coarse) and (orientation: landscape) {
+/* タッチ端末のコミックは、ページ送りの間に閲覧操作を2段で並べる。 */
+@media (pointer: coarse) {
   .media-overlay.comic-overlay:not(.comic-images, .comic-ebook) {
-    /* 右端の7個が収まるよう、高さに応じてボタンを縮める。 */
-    --comic-info-bottom: max(50px, calc(env(safe-area-inset-bottom, 0px) + 29px));
-    --comic-side-size: min(44px, calc((100dvh - env(safe-area-inset-top, 0px) - var(--comic-info-bottom) - 12px) / 7));
-
     .comic-card {
       top: 50%;
       display: grid;
@@ -308,6 +319,14 @@
       left: 50%;
       transform: translateX(-50%);
     }
+  }
+}
+
+/* 横持ちは、右端の7個が収まるように高さに応じて縮める。 */
+@media (pointer: coarse) and (orientation: landscape) {
+  .media-overlay.comic-overlay:not(.comic-images, .comic-ebook) {
+    --comic-info-bottom: max(50px, calc(env(safe-area-inset-bottom, 0px) + 29px));
+    --comic-side-size: min(44px, calc((100dvh - env(safe-area-inset-top, 0px) - var(--comic-info-bottom) - 12px) / 7));
 
     .overlay-actions {
       right: calc(env(safe-area-inset-right, 0px) + 8px);
