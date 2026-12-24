@@ -1317,6 +1317,70 @@ class ExplorerTests(unittest.TestCase):
         )
         return photo
 
+    def test_local_thumb_config_defaults_on_and_can_be_disabled(self):
+        """設定を省略すると台帳の隣へ保存し、falseで従来の保存先に戻る。"""
+        config = self.ledger_path.with_name("nook.config.json")
+        config.write_text("{}", encoding="utf-8")
+        cache = explorer.local_thumb_cache(config, self.ledger_path)
+        self.assertEqual(cache, self.ledger_path.with_suffix(".thumbnails"))
+        config.write_text('{"LOCAL_THUMBNAIL_CACHE": false}', encoding="utf-8")
+        self.assertIsNone(explorer.local_thumb_cache(config, self.ledger_path))
+
+    def test_local_thumb_reuses_images_after_registration_and_rename(self):
+        """台帳への登録前後と改名後に、同じ画像を使い続ける。"""
+        cache = self.ledger_path.with_suffix(".thumbnails")
+        virtual = "0/new.jpg"
+        source = self.share_a / "new.jpg"
+        source.write_bytes(b"new")
+        with patch.object(explorer, "LOCAL_THUMB_CACHE", cache), patch.object(
+            explorer, "_write_thumb", side_effect=lambda source, output, duration: output.write_bytes(b"thumb")
+        ) as write:
+            first = explorer.ensure_thumb(self.roots, virtual, self.connection)
+            self.assertTrue(first.is_relative_to(cache))
+            self.assertFalse((self.share_a / ".thumb").exists())
+            ledger.update_ledger(self.connection, self.roots, probe=lambda path: {"duration": 12.0})
+            self.assertEqual(explorer.ensure_thumb(self.roots, virtual, self.connection), first)
+            renamed = explorer.rename_entry(self.roots, self.connection, virtual, "renamed.jpg")
+            moved = explorer.ensure_thumb(self.roots, renamed, self.connection)
+            self.assertEqual(moved.read_bytes(), b"thumb")
+            self.assertFalse(first.exists())
+            write.assert_called_once()
+            source = self.share_a / "renamed.jpg"
+            stamp = source.stat()
+            source.write_bytes(b"changed size")
+            os.utime(source, ns=(stamp.st_atime_ns, stamp.st_mtime_ns))
+            self.connection.execute("UPDATE files SET size = ? WHERE path = ?", (source.stat().st_size, str(source)))
+            self.assertNotEqual(explorer.ensure_thumb(self.roots, renamed, self.connection), moved)
+            self.assertEqual(write.call_count, 2)
+
+    def test_local_folder_thumb_rebuilds_when_ledger_children_change(self):
+        """ローカルのフォルダー画像を子の台帳に沿って更新する。"""
+        from PIL import Image
+
+        cache = self.ledger_path.with_suffix(".thumbnails")
+        folder = self.share_a / "sub"
+        source = folder / "photo.jpg"
+        Image.new("RGB", (20, 20), "red").save(source)
+        source_stat = source.stat()
+        self.connection.execute(
+            "UPDATE files SET size = ?, mtime_ns = ? WHERE path = ?",
+            (source_stat.st_size, source_stat.st_mtime_ns, str(source)),
+        )
+        with patch.object(explorer, "LOCAL_THUMB_CACHE", cache), patch.object(
+            explorer, "_render_icon", return_value=Image.new("RGBA", (20, 20))
+        ):
+            with patch.object(explorer, "_write_thumb", side_effect=OSError("生成失敗")):
+                fallback = explorer.ensure_thumb(self.roots, "0/sub", self.connection, "grid2")
+            explorer.ensure_thumb(self.roots, "0/sub/photo.jpg", self.connection)
+            first = explorer.ensure_thumb(self.roots, "0/sub", self.connection, "grid2")
+            self.assertNotEqual(first, fallback)
+            self.assertTrue(first.is_relative_to(cache))
+            self.assertEqual(explorer.ensure_thumb(self.roots, "0/sub", self.connection, "grid2"), first)
+            self.connection.execute("DELETE FROM files WHERE path = ?", (str(source),))
+            self.assertNotEqual(explorer.ensure_thumb(self.roots, "0/sub", self.connection, "grid2"), first)
+        self.assertFalse((folder / ".thumb").exists())
+        self.assertFalse((self.share_a / ".thumb").exists())
+
     def test_thumb_created_and_cached(self):
         """画像のサムネイルを.thumbに長辺160pxで作り、元が同じなら作り直さない。"""
         from PIL import Image

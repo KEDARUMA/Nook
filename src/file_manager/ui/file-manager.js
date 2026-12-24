@@ -149,16 +149,26 @@ function loadDestination() {
   }
 }
 
+// 定数: 一覧とサムネイル列で使う表示の保存キーとグリッドの種類。
+const VIEW_MODE_KEY = "explorer-view-mode";
+const LIST_THUMB_SCALE_KEY = "explorer-list-thumb-scale";
+const GRID_THUMB_VARIANT = "grid3";
+
+// 関数: 保存値を読み、旧2×2設定を3×3へ引き継ぐ。
+function loadThumbnailPreference(key) {
+  let saved = null;
+  try {
+    saved = localStorage.getItem(key);
+    if (saved === "grid2") localStorage.setItem(key, GRID_THUMB_VARIANT);
+  } catch {
+    // 保存できない環境でも、読めた設定は画面に反映する。
+  }
+  return saved === "grid2" ? GRID_THUMB_VARIANT : saved;
+}
+
 // 状態: 表示中の階層・一覧・選択・宛先・並べ替え。
 const state = {
-  // 一覧の表示タイプ（list・grid2・grid3）。保存値がなければリスト。
-  viewMode: (() => {
-    try {
-      return localStorage.getItem("explorer-view-mode") || "list";
-    } catch {
-      return "list";
-    }
-  })(),
+  viewMode: loadThumbnailPreference(VIEW_MODE_KEY) || "list",
   mode: "folder",
   path: "",
   lastFolderPath: "",
@@ -663,10 +673,10 @@ function itemReadUrl(endpoint, entry, options = {}) {
 function thumbImage(entry, { standalone = false, eager = false } = {}) {
   const kind = entryKind(entry);
   const extension = entry.name.split(".").pop().toLowerCase();
-  const gridVariant = currentViewMode().variant || (eager && entry.is_dir ? "grid2" : "");
+  const gridVariant = currentViewMode().variant || (eager && entry.is_dir ? GRID_THUMB_VARIANT : "");
   const ebook = EBOOK_EXTENSIONS.includes(extension);
   const canTile = ebook || ["video", "archive", "pdf"].includes(kind);
-  const variant = standalone ? "grid3" : gridVariant || (canTile ? listThumbVariant() : "");
+  const variant = standalone ? GRID_THUMB_VARIANT : gridVariant || (canTile ? listThumbVariant() : "");
   // 動画・画像・書庫・PDF・電子書籍が対象。グリッドではフォルダーにも中身を並べる。
   const folderTile = entry.is_dir && Boolean(gridVariant) && !entry.is_root;
   if (!folderTile && kind !== "video" && kind !== "image" && kind !== "pdf"
@@ -677,10 +687,10 @@ function thumbImage(entry, { standalone = false, eager = false } = {}) {
   image.decoding = "async";
   image.alt = "";
   // 更新日時をURLに含め、ファイルが変わったときだけ読み直させる。読み込みは見えてから順番に行う。
-  const url = itemReadUrl("/api/thumb", entry, { v: entry.mtime, ...(variant ? { variant } : {}) });
+  const url = itemReadUrl("/api/thumb", entry, { v: entry.mtime, size: entry.size, ...(variant ? { variant } : {}) });
   image.dataset.src = kind === "pdf" && variant ? `${url}&pages=1` : url;
   if (ebook && variant && !entry.is_dir) {
-    image.ebookThumbnail = { entry, columns: variant === "grid2" ? 2 : 3 };
+    image.ebookThumbnail = { entry, columns: 3 };
   }
   if (standalone || eager) loadThumbSource(image);
   else {
@@ -4856,38 +4866,28 @@ fetchSyncState()
     // 同期の状態が取れなくても一覧の表示は続ける
   });
 
-// ===== 表示タイプ（リスト・2x2グリッド・3x3グリッド） =====
+// ===== 表示タイプ（リスト・3×3グリッド） =====
 
 // 定数: 表示タイプの循環順・名前・アイコン（SVGの中身）・グリッド用サムネイルの種類。
 const VIEW_MODES = [
   { id: "list", label: nookText("リスト"), icon: "view_list", variant: "" },
-  { id: "grid2", label: nookText("2x2グリッド"), icon: "grid_view", variant: "grid2" },
   {
-    id: "grid3",
+    id: GRID_THUMB_VARIANT,
     label: nookText("3x3グリッド"),
     icon: "apps",
-    variant: "grid3",
+    variant: GRID_THUMB_VARIANT,
   },
 ];
-// 定数: 表示タイプの保存キー（端末のブラウザ）。
-const VIEW_MODE_KEY = "explorer-view-mode";
-// 定数: リストのサムネイル設定の保存キーと倍率の変更幅・上限、分割表示の名前。
-const LIST_THUMB_SCALE_KEY = "explorer-list-thumb-scale";
+// 定数: リストのサムネイル倍率の変更幅と上限。
 const LIST_THUMB_SCALE_STEP = 1;
 const LIST_THUMB_SCALE_MAX = 3;
-const LIST_THUMB_TILE_LABELS = new Map([["grid2", "2×2"], ["grid3", "3×3"]]);
 
 // 関数: 保存されている倍率または分割表示を読む。旧倍率は最も近い整数に丸める。
 function loadListThumbMode() {
-  try {
-    const saved = localStorage.getItem(LIST_THUMB_SCALE_KEY);
-    if (LIST_THUMB_TILE_LABELS.has(saved)) return saved;
-    const scale = Number(saved);
-    if (scale >= 1 && scale <= LIST_THUMB_SCALE_MAX) return Math.round(scale);
-  } catch {
-    // ストレージを読めない場合も等倍で表示する。
-  }
-  return 1;
+  const saved = loadThumbnailPreference(LIST_THUMB_SCALE_KEY);
+  if (saved === GRID_THUMB_VARIANT) return saved;
+  const scale = Number(saved);
+  return scale >= 1 && scale <= LIST_THUMB_SCALE_MAX ? Math.round(scale) : 1;
 }
 
 // 状態: リストに適用するサムネイルの倍率または分割表示。
@@ -4895,7 +4895,7 @@ let listThumbMode = loadListThumbMode();
 
 // 関数: リスト内の動画・書庫に使う分割画像の種類を返す。
 function listThumbVariant() {
-  return LIST_THUMB_TILE_LABELS.has(listThumbMode) ? listThumbMode : "";
+  return listThumbMode === GRID_THUMB_VARIANT ? listThumbMode : "";
 }
 
 // 関数: サムネイルの倍率と、見出しに出す現在の表示を更新する。
@@ -4903,7 +4903,7 @@ function applyThumbDisplay() {
   const variant = listThumbVariant();
   const scale = variant ? LIST_THUMB_SCALE_MAX : listThumbMode;
   document.body.style.setProperty("--list-thumb-scale", String(scale));
-  const label = variant ? LIST_THUMB_TILE_LABELS.get(variant) : `x${scale}`;
+  const label = variant ? "3×3" : `x${scale}`;
   elements.listThumbScaleButton.textContent = label;
   elements.listThumbScaleButton.setAttribute("aria-label", nookText`サムネイル表示 ${label}`);
 }
@@ -4923,7 +4923,7 @@ function currentViewMode() {
   return VIEW_MODES.find((mode) => mode.id === state.viewMode) || VIEW_MODES[0];
 }
 
-// 関数: リスト・2×2・3×3の順に次の表示を返す。
+// 関数: リストと3×3グリッドを交互に切り替える。
 function nextViewMode(mode) {
   return VIEW_MODES[(VIEW_MODES.indexOf(mode) + 1) % VIEW_MODES.length];
 }
@@ -4951,15 +4951,15 @@ function setViewMode(mode) {
   renderTable();
 }
 
-// イベント: サムネイル列の見出しで、x1〜x3・2×2・3×3の順に切り替える。
+// イベント: サムネイル列の見出しで、x1〜x3・3×3の順に切り替える。
 elements.listThumbScaleButton.addEventListener("click", () => {
   const previousVariant = listThumbVariant();
   if (typeof listThumbMode === "number" && listThumbMode < LIST_THUMB_SCALE_MAX) {
     setListThumbMode(listThumbMode + LIST_THUMB_SCALE_STEP);
-  } else if (previousVariant === "grid3") {
+  } else if (previousVariant) {
     setListThumbMode(1);
   } else {
-    setListThumbMode(previousVariant === "grid2" ? "grid3" : "grid2");
+    setListThumbMode(GRID_THUMB_VARIANT);
   }
   applyThumbDisplay();
   if (previousVariant !== listThumbVariant()) renderTable();

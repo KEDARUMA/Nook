@@ -155,6 +155,8 @@ SHARED_RESULT_BODY_SIZE = 64 * 1024 * 1024
 
 # 定数: サムネイルを置く各フォルダー内のフォルダー名（台帳・RAG索引・一覧から除外する）。
 THUMB_DIR_NAME = ".thumb"
+# 状態: 台帳と同じローカル領域に置くサムネイルキャッシュ。起動時に設定する。
+LOCAL_THUMB_CACHE: Path | None = None
 # 定数: サムネイルの長辺（px）。
 THUMB_MAX_SIDE = 160
 # 定数: サムネイルを作る動画・画像の拡張子。
@@ -345,6 +347,11 @@ def locate_path(roots: list[Path], text: str) -> dict:
 def resolve_target(roots: list[Path], virtual_path: str) -> Path:
     """一覧表示・配信用に、リンクも辿ってルート内の実体へ解決する。"""
     entry, root_real, _ = resolve_entry(roots, virtual_path)
+    return _resolve_inside_root(entry, root_real)
+
+
+def _resolve_inside_root(entry: Path, root_real: Path) -> Path:
+    """項目のシンボリックリンクが共有内を指していることを確認する。"""
     target = entry.resolve()
     if not _is_within(target, root_real):
         raise ExplorerError("共有フォルダーの外は操作できません", 403)
@@ -672,6 +679,51 @@ def thumb_paths(entry: Path) -> list[Path]:
     ) + page_grids
 
 
+def local_thumb_cache(config_path: Path, ledger_path: Path) -> Path | None:
+    """ローカルキャッシュの置き場を返す。旧形式の設定も読み込む。"""
+    enabled = env_file.load_env(config_path).get("LOCAL_THUMBNAIL_CACHE", True)
+    if isinstance(enabled, str) and config_path.suffix.casefold() != ".json":
+        enabled = {"true": True, "false": False}.get(enabled.casefold())
+    if not isinstance(enabled, bool):
+        raise ValueError("LOCAL_THUMBNAIL_CACHE には true または false を指定してください")
+    return ledger_path.with_suffix(".thumbnails") if enabled else None
+
+
+def _thumb_digest(value: str) -> str:
+    """台帳パスや更新情報を、ファイル名に使える形に変える。"""
+    return hashlib.sha256(value.encode("utf-8", "surrogateescape")).hexdigest()[:32]
+
+
+def _local_thumb_dir(cache: Path, key: str) -> Path:
+    """台帳パスの階層を保ち、フォルダーの改名・移動を配下の画像にも反映できるようにする。"""
+    return cache.joinpath(*(_thumb_digest(part) for part in Path(key).parts))
+
+
+def _local_thumb_prefix(variant: str, suffix: str, size: int, mtime_ns: int) -> str:
+    """表示形式と元ファイルの更新情報で保存名を区別する。"""
+    return f"{variant or 'single'}-{suffix[1:]}-{size}-{mtime_ns}"
+
+
+def _follow_local_thumbs(key: str, new_key: str | None = None) -> None:
+    """台帳の削除・改名・移動をローカルのキャッシュにも反映する。"""
+    if LOCAL_THUMB_CACHE is None or key == new_key:
+        return
+    try:
+        cache = LOCAL_THUMB_CACHE.resolve()
+        old = _local_thumb_dir(cache, key)
+        if not old.is_dir() or not old.resolve().is_relative_to(cache):
+            return
+        if new_key is not None:
+            new = _local_thumb_dir(cache, new_key)
+            if not new.exists() and new.resolve().is_relative_to(cache):
+                new.parent.mkdir(parents=True, exist_ok=True)
+                old.rename(new)
+                return
+        shutil.rmtree(old)
+    except OSError:
+        LOGGER.exception("ローカルのサムネイルを更新できませんでした: %s", key)
+
+
 def _thumb_is_fresh(thumb: Path, source_stat: os.stat_result) -> bool:
     """サムネイルが元ファイルと同じ更新日時で作られたものか判定する。"""
     try:
@@ -911,6 +963,24 @@ def _folder_background(width: int, height: int):
     return image.resize((width, height), Image.LANCZOS), front_top // scale
 
 
+def _local_folder_thumb(
+    cache: Path, roots: list[Path], virtual_path: str, variant: str, children: list[dict]
+) -> Path:
+    """子の台帳情報と、後から生成された画像をフォルダー画像の保存名に反映する。"""
+    versions = []
+    directory = _local_thumb_dir(cache, ledger_key(roots, virtual_path))
+    for child in children:
+        cached_at = None
+        if not child["is_dir"] and Path(child["name"]).suffix.casefold() in THUMB_FILE_SUFFIXES:
+            child_cache = _local_thumb_dir(cache, ledger_key(roots, child["path"]))
+            try:
+                cached_at = child_cache.stat().st_mtime_ns
+            except FileNotFoundError:
+                pass
+        versions.append((child["name"], child["is_dir"], child["mtime"], child["size"], cached_at))
+    return directory / f"{variant}-{_thumb_digest(json.dumps(versions))}.png"
+
+
 def ensure_folder_thumb(
     roots: list[Path], virtual_path: str, connection: sqlite3.Connection | None, variant: str
 ) -> Path:
@@ -929,22 +999,27 @@ def ensure_folder_thumb(
     if connection is None:
         raise ExplorerError("台帳を開けないためフォルダーの中身が分かりません", 500)
     source = resolve_target(roots, virtual_path)
-    thumb = thumb_path(entry, variant, "png")
-    source_stat = source.stat()
-    # 中身のサムネイルが後からできた・作り直されたとき（中の.thumbが新しい）も作り直す。
-    try:
-        inner_stat = (source / THUMB_DIR_NAME).stat()
-    except OSError:
-        inner_stat = None
-    newest = source_stat if inner_stat is None or inner_stat.st_mtime_ns <= source_stat.st_mtime_ns else inner_stat
-    if _thumb_is_fresh(thumb, newest):
-        return thumb
+    if LOCAL_THUMB_CACHE is None:
+        thumb = thumb_path(entry, variant, "png")
+        source_stat = source.stat()
+        # 中の.thumbが新しくなったときも作り直す。
+        try:
+            inner_stat = (source / THUMB_DIR_NAME).stat()
+        except OSError:
+            inner_stat = None
+        newest = source_stat if inner_stat is None or inner_stat.st_mtime_ns <= source_stat.st_mtime_ns else inner_stat
+        if _thumb_is_fresh(thumb, newest):
+            return thumb
     columns, width = THUMB_GRID_VARIANTS[variant]
     count = columns * columns
     listing = list_directory(roots, connection, virtual_path)["entries"]
     children = sorted(listing, key=lambda item: (not item["is_dir"], natural_key(item["name"])))[:count]
     if not children:
         raise ExplorerError("空のフォルダーです", 404)
+    if LOCAL_THUMB_CACHE is not None:
+        thumb = _local_folder_thumb(LOCAL_THUMB_CACHE, roots, virtual_path, variant, children)
+        if thumb.is_file():
+            return thumb
     height = round(width * THUMB_FOLDER_RATIO)
     canvas, front_top = _folder_background(width, height)
     # 手前の面の内側に、同じ幅の余白と隙間でマスを並べる。
@@ -977,7 +1052,10 @@ def ensure_folder_thumb(
         canvas.alpha_composite(_icon_shadow(icon), (x - THUMB_FOLDER_SHADOW_BLUR * 2 + THUMB_FOLDER_SHADOW_OFFSET,
                                                     y - THUMB_FOLDER_SHADOW_BLUR * 2 + THUMB_FOLDER_SHADOW_OFFSET))
         canvas.alpha_composite(icon, (x, y))
-    thumb.parent.mkdir(exist_ok=True)
+    if LOCAL_THUMB_CACHE is not None:
+        # 合成の途中で生成した子の画像も保存名に反映する。
+        thumb = _local_folder_thumb(LOCAL_THUMB_CACHE, roots, virtual_path, variant, children)
+    thumb.parent.mkdir(parents=LOCAL_THUMB_CACHE is not None, exist_ok=True)
     temporary = thumb.with_name(f"{thumb.name}.{uuid.uuid4().hex}.tmp.png")
     try:
         canvas.save(temporary, "PNG", optimize=True)
@@ -1068,45 +1146,79 @@ def ensure_thumb(
     """
     if variant and variant not in THUMB_GRID_VARIANTS:
         raise ExplorerError("サムネイルの種類が不正です")
-    source = resolve_target(roots, virtual_path)
-    # フォルダーはグリッド表示のときだけ、中身を並べた1枚を作る。
-    if variant and source.is_dir():
-        return ensure_folder_thumb(roots, virtual_path, connection, variant)
+    entry, root, _ = resolve_entry(roots, virtual_path)
+    source = _resolve_inside_root(entry, root)
     suffix = source.suffix.casefold()
-    if (
-        suffix not in THUMB_FILE_SUFFIXES
-        or not source.is_file()
-    ):
-        raise ExplorerError("サムネイルを作れない項目です", 404)
-    entry, _, _ = resolve_entry(roots, virtual_path)
     # PDFのグリッドは、以前の表紙1枚のキャッシュと別名で保存する。
     cache_variant = f"{variant}-pages" if suffix == ".pdf" and variant else variant
-    thumb = thumb_path(entry, cache_variant)
-    source_stat = source.stat()
-    candidates = (thumb, thumb_path(entry, variant, "svg")) if suffix in THUMB_EBOOK_SUFFIXES else (thumb,)
-    for cached in candidates:
-        if _thumb_is_fresh(cached, source_stat):
-            return cached
+    key = ledger_key(roots, virtual_path)
+    cache = LOCAL_THUMB_CACHE
+    directory = _local_thumb_dir(cache, key) if cache is not None else None
+    extensions = ("jpg", "svg") if suffix in THUMB_EBOOK_SUFFIXES else ("jpg",)
+    if directory is not None and source == entry and suffix in THUMB_FILE_SUFFIXES and connection is not None:
+        row = connection.execute("SELECT size, mtime_ns FROM files WHERE path = ?", (key,)).fetchone()
+        if row is not None:
+            prefix = _local_thumb_prefix(cache_variant, suffix, *row)
+            for extension in extensions:
+                cached = directory / f"{prefix}.{extension}"
+                if cached.is_file():
+                    return cached
+
+    try:
+        source_stat = source.stat()
+    except (FileNotFoundError, NotADirectoryError) as error:
+        raise ExplorerError("サムネイルを作れない項目です", 404) from error
+    # フォルダーはグリッド表示のときだけ、中身を並べた1枚を作る。
+    if variant and stat.S_ISDIR(source_stat.st_mode):
+        return ensure_folder_thumb(roots, virtual_path, connection, variant)
+    if suffix not in THUMB_FILE_SUFFIXES or not stat.S_ISREG(source_stat.st_mode):
+        raise ExplorerError("サムネイルを作れない項目です", 404)
+    if directory is not None:
+        prefix = _local_thumb_prefix(cache_variant, suffix, source_stat.st_size, source_stat.st_mtime_ns)
+        if source != entry:
+            prefix += "-" + _thumb_digest(str(source))
+
+    def output_path(extension: str) -> Path:
+        """この元ファイルの表示形式に対応する保存先を返す。"""
+        if directory is not None:
+            return directory / f"{prefix}.{extension}"
+        return thumb_path(entry, cache_variant, extension)
+
+    def cached_thumb() -> Path | None:
+        """生成済みの形式を探し、従来形式では画像の日時も照合する。"""
+        for extension in extensions:
+            candidate = output_path(extension)
+            fresh = candidate.is_file() if directory is not None else _thumb_is_fresh(candidate, source_stat)
+            if fresh:
+                return candidate
+        return None
+
+    thumb = cached_thumb()
+    if thumb is not None:
+        return thumb
     with THUMB_SEMAPHORE:
         # 待っている間に他の要求が作った場合はそれを使う。
-        for cached in candidates:
-            if _thumb_is_fresh(cached, source_stat):
-                return cached
+        thumb = cached_thumb()
+        if thumb is not None:
+            return thumb
+        thumb = output_path("jpg")
         duration = (
-            _video_duration(connection, ledger_key(roots, virtual_path), source)
+            _video_duration(connection, key, source)
             if suffix in THUMB_VIDEO_SUFFIXES else 0.0
         )
-        thumb.parent.mkdir(exist_ok=True)
+        thumb.parent.mkdir(parents=directory is not None, exist_ok=True)
         temporary = thumb.with_name(f"{thumb.name}.{uuid.uuid4().hex}.tmp.jpg")
         try:
             if suffix in THUMB_DOCUMENT_SUFFIXES:
                 columns, side = THUMB_GRID_VARIANTS.get(variant, (1, THUMB_MAX_SIDE))
                 extension = _write_document_thumb(source, temporary, side, columns)
-                thumb = thumb_path(entry, cache_variant, extension)
+                thumb = output_path(extension)
             elif variant:
                 _write_grid_thumb(source, temporary, duration, variant)
             else:
                 _write_thumb(source, temporary, duration)
+            if directory is not None and not _repair_source_unchanged(source, source_stat):
+                raise ExplorerError("元ファイルが更新されたためサムネイルを作り直してください", 409)
             temporary.replace(thumb)
         except (
             OSError, ValueError, RuntimeError, NotImplementedError, SyntaxError,
@@ -1528,6 +1640,7 @@ def delete_entries(
                 raise
             ledger_delete(connection, key)
             connection.commit()
+            _follow_local_thumbs(key)
             rag_follow(rag_state_path, lambda rag: rag_state.delete_under(rag, key))
             if stars_path is not None:
                 try:
@@ -1612,6 +1725,7 @@ def paste_entries(
             rag_follow(rag_state_path, lambda rag: rag_state.copy_prefix(rag, source_key, target_key, connection))
             # 複製先の名前に別の項目の古いサムネイルが残っていれば消して取り違えを防ぐ（フォルダーも同様）。
             _remove_thumb(target)
+            _follow_local_thumbs(target_key)
             results.append({"path": virtual_path, "ok": True, "name": name})
         except (ExplorerError, OSError, shutil.Error, sqlite3.Error) as error:
             connection.rollback()
@@ -1843,6 +1957,7 @@ def move_entries(
             _follow_move(rag_state_path, connection, source_key, target_key, remote)
             # 親の.thumbにある自分のサムネイル（フォルダーはグリッド用）も移す。
             _move_thumb(source, target)
+            _follow_local_thumbs(source_key, target_key)
             if stars_path is not None:
                 try:
                     stars_rename(stars_path, source_key, target_key)
@@ -2976,6 +3091,7 @@ def rename_entry(
         connection.rollback()
         raise ExplorerError(f"名前は変更しましたが、台帳を更新できませんでした: {error}", 500) from error
     _follow_move(rag_state_path, connection, old_key, new_key, remote)
+    _follow_local_thumbs(old_key, new_key)
     if stars_path is not None:
         try:
             stars_rename(stars_path, old_key, new_key)
@@ -3675,6 +3791,7 @@ def _update_repaired_ledger(roots: list[Path], connection: sqlite3.Connection, v
         raise ExplorerError(f"修復しましたが、台帳を更新できませんでした: {error}", 500) from error
     # サムネイルは新しいファイルから作り直させる。
     _remove_thumb(target)
+    _follow_local_thumbs(key)
 
 
 # ===== 一括修復（上部の⋮メニュー。選んだ項目・フォルダー配下の直せる動画を裏で並列に修復する） =====
@@ -3997,6 +4114,7 @@ def _split_batch_file(
                 except (OSError, RuntimeError):
                     LOGGER.exception("分割した元動画の★を外せませんでした: %s", key)
             _remove_thumb(target)
+            _follow_local_thumbs(key)
             _SPLIT_BATCH.count("split")
         elif plan.status in {"分割不要", "飛ばし"}:
             _SPLIT_BATCH.count("skipped")
@@ -6539,6 +6657,7 @@ def _string_list(value) -> list[str]:
 
 def main() -> int:
     """ファイルマネージャー画面サーバーを起動する。"""
+    global LOCAL_THUMB_CACHE
     logging.basicConfig(
         level=logging.INFO,
         format="%(asctime)s %(levelname)s %(name)s %(message)s",
@@ -6559,6 +6678,7 @@ def main() -> int:
     )
     arguments = parser.parse_args()
 
+    LOCAL_THUMB_CACHE = local_thumb_cache(arguments.roots, arguments.ledger)
     initial_roots = load_roots(arguments.roots)
     storage = storage_connections.Connections(arguments.ledger.with_suffix(".storage"), initial_roots, arguments.roots)
     storage.restore()

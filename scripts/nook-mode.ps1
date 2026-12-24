@@ -1,4 +1,4 @@
-# 関数: 起動モードごとのWSLディストリビューションと設定を返す。
+﻿# 関数: 起動モードごとのWSLディストリビューションと設定を返す。
 function Get-NookMode {
     param([ValidateSet('Normal', 'Demo')][string]$Mode)
 

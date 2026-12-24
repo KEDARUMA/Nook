@@ -1,4 +1,5 @@
 {
+  "LOCAL_THUMBNAIL_CACHE": true,
   "STORAGE_CONNECTIONS": [
     {
       "kind": "smb",

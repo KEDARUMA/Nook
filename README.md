@@ -16,7 +16,7 @@ Nook is a browser-based file manager for the photos, videos, e-books, and comics
 
 ## Features
 
-1. **Browse your NAS.** Browse tens of thousands of photos, videos, e-books, and comics in a list or thumbnail grid. The 2×2 and 3×3 thumbnails show representative video scenes or pages so you can scan a file before opening it.
+1. **Browse your NAS.** Browse tens of thousands of photos, videos, e-books, and comics in a list or thumbnail grid. The 3×3 thumbnails show representative video scenes or pages so you can scan a file before opening it.
 2. **Preview media.** View images and videos in place. Read EPUB, PDF, CBZ, CBR, and DRM-free AZW3 and MOBI in the built-in viewer, with single-page and two-page spread modes. Play through the current list in order or shuffle it.
 3. **Manage files.** Copy, move, rename, delete, and tag files from the list or preview.
 4. **Search names and content.** Use keywords to search file names or what's shown in images and videos. You can also search using a reference image or video.
@@ -58,6 +58,8 @@ Copy the [example configuration](nook.config.example.json) to `nook.config.json`
 ```powershell
 Copy-Item nook.config.example.json nook.config.json
 ```
+
+Nook stores thumbnails locally by default at `/home/nook/runtime/file_ledger.thumbnails` in a standard installation. To store thumbnails in each source folder's `.thumb` directory, set `LOCAL_THUMBNAIL_CACHE` to `false` in `nook.config.json` and restart Nook.
 
 List connections in display order under `STORAGE_CONNECTIONS`. Each `roots` entry has a `path` and a display `label`. For SMB, set `source` to the UNC path and `mount` to the WSL mount point, and use absolute WSL paths within the mount for the roots. Local roots accept absolute Windows or WSL paths. S3 uses the bucket and profile from the connection and mounts each bucket-relative prefix in `roots` (for example, `data/photos/`). An empty path mounts the whole bucket. Prefixes in the same bucket must not overlap. Git ignores `nook.config.json`. Legacy configuration files are still supported.
 
@@ -144,7 +146,7 @@ Right-click a file or folder, or select **⋮** on its row or thumbnail. The ava
 | Filter by tag | Immediately shows files under the selected folder that have all checked tags. Clear all tags to return to the original list. |
 | Bookmarks | Saves the current location and file selection so you can reopen them later. |
 | Delete | Deletes checked items. Right-click or press and hold to delete the current folder. |
-| View mode | Switches between list, 2×2 grid, and 3×3 grid views. |
+| View mode | Switches between list and 3×3 grid views. |
 | Menu | Opens the top-right **⋮** menu. |
 
 Run a search with no keywords or references to list every file under the target folder. From a content search result, you can open a video at the matching time or a PDF or comic archive at the matching page. Hover over a progress spinner on desktop or tap it on mobile to see how far the task has progressed.

@@ -3072,8 +3072,7 @@ comic.editorClose.addEventListener("click", closeTapEditor);
 const COMIC_TAP_MAX_DURATION = 500;
 // 定数: タッチのタップを、touchendが来なかったときに実行するまでの待ち時間（ミリ秒）。
 const COMIC_TAP_FALLBACK_DELAY = 100;
-// 状態: 押している指・マウスの番号（2本目が来たらピンチなのでタップにしない）と、touchend待ちのタップ。
-const comicActivePointers = new Set();
+// 状態: touchend待ちのタップ。
 let comicPendingTap = null;
 
 // 関数: touchend待ちのタップを実行する（予備のタイマーも止める）。
@@ -3117,19 +3116,19 @@ comic.pages.addEventListener(
   (event) => {
     // マウスは左ボタンだけタップとして扱う（右ボタン＋ホイールの拡大後に離してもページを送らない）。
     if (event.pointerType === "mouse" && event.button !== 0) return;
-    comicActivePointers.add(event.pointerId);
-    if (comicActivePointers.size > 1) {
-      if (comicPointerStart) comicPointerStart.multi = true;
-    } else {
-      comicPointerStart = {
-        id: event.pointerId,
-        x: event.clientX,
-        y: event.clientY,
-        time: performance.now(),
-        multi: false,
-      };
-    }
     comicInertia = false;
+    if (!event.isPrimary) {
+      if (comicPointerStart) comicPointerStart.multi = true;
+      return;
+    }
+    // 画像の差し替えなどで終了通知が届かなかった場合も、次の主ポインターで判定をやり直す。
+    comicPointerStart = {
+      id: event.pointerId,
+      x: event.clientX,
+      y: event.clientY,
+      time: performance.now(),
+      multi: false,
+    };
   },
   true,
 );
@@ -3139,7 +3138,6 @@ comic.pages.addEventListener(
 comic.pages.addEventListener(
   "pointerup",
   (event) => {
-    comicActivePointers.delete(event.pointerId);
     const start = comicPointerStart;
     if (!start || start.id !== event.pointerId) return;
     comicPointerStart = null;
@@ -3165,7 +3163,6 @@ comic.pages.addEventListener(
 comic.pages.addEventListener(
   "pointercancel",
   (event) => {
-    comicActivePointers.delete(event.pointerId);
     if (comicPointerStart?.id === event.pointerId) comicPointerStart = null;
   },
   true,

@@ -1757,7 +1757,7 @@ body.dragging * {
   display: block;
 }
 
-/* グリッド表示（2x2・3x3）: 行をマスにして画面幅いっぱいに並べる（最小幅 2x2=180px・3x3=280px）。 */
+/* 3×3グリッド表示: 最小幅280pxのマスを画面幅いっぱいに並べる。 */
 body.view-grid .file-table,
 body.view-grid .file-table thead,
 body.view-grid .file-table tbody {
@@ -1790,13 +1790,9 @@ body.view-grid .file-table th.col-menu {
 
 body.view-grid .file-table tbody {
   display: grid;
-  grid-template-columns: repeat(auto-fill, minmax(180px, 1fr));
+  grid-template-columns: repeat(auto-fill, minmax(280px, 1fr));
   gap: 4px;
   padding: 4px;
-}
-
-body.view-grid3 .file-table tbody {
-  grid-template-columns: repeat(auto-fill, minmax(280px, 1fr));
 }
 
 body.view-grid .file-table tbody tr {
