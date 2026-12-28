@@ -2104,6 +2104,11 @@ body.view-grid .file-tags .file-tag {
   min-width: 0;
 }
 
+#tag-search,
+#tag-editor-name {
+  font-size: 16px;
+}
+
 .tag-menu-folder {
   margin-block-end: 8px;
 }

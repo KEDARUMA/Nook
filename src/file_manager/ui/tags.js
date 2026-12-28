@@ -252,7 +252,6 @@ async function openTagMenu(entry = null) {
     if (version === tagMenuVersion) {
       tagMenuBusy = false;
       renderTagMenu();
-      if (tagUI.menu.open) tagUI.search.focus({ preventScroll: true });
     }
   }
 }

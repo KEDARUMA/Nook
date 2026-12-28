@@ -96,6 +96,13 @@ function siblingMedia(entry) {
   return { prev: list[index - 1] || null, next: list[index + 1] || null };
 }
 
+// 関数: ランダム再生中は再生順、それ以外は一覧順で前後の項目を返す。
+function playbackNeighbors(entry, step = 0) {
+  return entry && autoplay.on && autoplay.mode === "shuffle"
+    ? shuffledNeighbors(entry, step)
+    : siblingMedia(entry);
+}
+
 // 関数: 項目を表示するビュワーの種類（video・image・comic・generic）を返す。フォルダーと未対応の種類は汎用。
 function viewerKind(entry) {
   if (entry.is_dir) return "generic";
@@ -131,7 +138,7 @@ function showContent(entry) {
 function moveContent(step) {
   const current = overlayEntry || comicState.entry;
   if (!current) return;
-  const { prev, next } = siblingMedia(current);
+  const { prev, next } = playbackNeighbors(current, step);
   const target = step < 0 ? prev : next;
   if (!target) {
     showStatus(step > 0 ? nookText("最後の項目です") : nookText("最初の項目です"));
@@ -142,7 +149,7 @@ function moveContent(step) {
 
 // 関数: ⏮⏭の押せる・押せないを今の項目に合わせる。
 function updateNavButtons() {
-  const { prev, next } = overlayEntry ? siblingMedia(overlayEntry) : { prev: null, next: null };
+  const { prev, next } = playbackNeighbors(overlayEntry);
   overlay.prevButton.disabled = !prev;
   overlay.nextButton.disabled = !next;
   updateOverlayTags();
@@ -429,10 +436,9 @@ const AUTOPLAY_ICONS = {
   list: "playlist_play",
   shuffle: "shuffle",
 };
-// 状態: 連続再生の設定（ON/OFF・切り替え）と、ランダム再生の残りの順番（一巡ごとに混ぜ直す）。
+// 状態: 連続再生の設定と、ビュワーを開いている間のランダム再生順・現在位置。
 const autoplay = loadAutoplay();
-let shuffleQueue = [];
-let shuffleKey = "";
+let shufflePlayback = null;
 
 // 関数: 端末に保存した連続再生の設定を読む（なければOFF・この動画）。
 function loadAutoplay() {
@@ -482,26 +488,37 @@ function shuffled(items) {
   return result;
 }
 
-// 関数: ランダム再生の次の動画。一巡するまで同じ動画を出さず、一巡したら混ぜ直す。
-function nextShuffled(list, current) {
+// 関数: シャッフルした順番で前後を調べ、移動時だけ現在位置を更新する。
+function shuffledNeighbors(current, step) {
   const key = `${state.mode}\n${state.path}`;
-  if (key !== shuffleKey) {
-    shuffleKey = key;
-    shuffleQueue = [];
+  if (shufflePlayback?.key !== key || shufflePlayback.order[shufflePlayback.index] !== current.path) {
+    shufflePlayback = { key, order: [current.path], index: 0 };
   }
-  const paths = new Set(list.map((item) => item.path));
-  shuffleQueue = shuffleQueue.filter((path) => paths.has(path) && path !== current.path);
-  if (!shuffleQueue.length) shuffleQueue = shuffled([...paths].filter((path) => path !== current.path));
-  if (!shuffleQueue.length) return current;
-  const path = shuffleQueue.shift();
-  return list.find((item) => item.path === path) || current;
+  const { order, index } = shufflePlayback;
+  const entries = new Map(contentList().map((item) => [item.path, item]));
+  entries.delete(current.path);
+
+  // 一覧から消えた項目は飛ばし、残りがなければ次の一巡を末尾に追加する。
+  let prevIndex = index - 1;
+  while (prevIndex >= 0 && !entries.has(order[prevIndex])) prevIndex -= 1;
+  let nextIndex = index + 1;
+  while (nextIndex < order.length && !entries.has(order[nextIndex])) nextIndex += 1;
+  if (nextIndex === order.length && entries.size) {
+    for (const path of shuffled([...entries.keys()])) order.push(path);
+  }
+
+  const prev = entries.get(order[prevIndex]);
+  const next = entries.get(order[nextIndex]);
+  if (step < 0 && prev) shufflePlayback.index = prevIndex;
+  if (step > 0 && next) shufflePlayback.index = nextIndex;
+  return { prev, next };
 }
 
 // 関数: 連続再生（全体・ランダム）で次に表示する項目を返す。種類は問わず、最後の次は最初へ戻ってループ。
 function nextAutoplayTarget(current) {
+  if (autoplay.mode === "shuffle") return shuffledNeighbors(current, 1).next || current;
   const list = contentList();
   if (!list.length) return current;
-  if (autoplay.mode === "shuffle") return nextShuffled(list, current);
   const index = list.findIndex((item) => item.path === current.path);
   return list[(index + 1) % list.length];
 }
@@ -580,21 +597,29 @@ function advanceSlide() {
   }
 }
 
+// 関数: 連続再生の切り替えを保存し、現在のビュワーの前後ボタンに反映する。
+function applyAutoplaySettings() {
+  saveAutoplay();
+  if (overlayEntry) {
+    updateNavButtons();
+  } else {
+    updateAutoplayButtons();
+    if (comicState.entry) renderComicMenu();
+  }
+  resetSlideTimer();
+}
+
 // 関数: 連続再生のON/OFFを切り替える（全ビュワー共通の設定）。
 function toggleAutoplay() {
   autoplay.on = !autoplay.on;
-  saveAutoplay();
-  updateAutoplayButtons();
-  resetSlideTimer();
+  applyAutoplaySettings();
   showStatus(autoplay.on ? nookText`連続再生ON（${AUTOPLAY_LABELS[autoplay.mode]}）` : nookText("連続再生OFF"));
 }
 
 // 関数: 連続再生の切り替え（このコンテンツ→全体→ランダム）を進める。
 function cycleAutoplayMode() {
   autoplay.mode = AUTOPLAY_MODES[(AUTOPLAY_MODES.indexOf(autoplay.mode) + 1) % AUTOPLAY_MODES.length];
-  saveAutoplay();
-  updateAutoplayButtons();
-  resetSlideTimer();
+  applyAutoplaySettings();
   showStatus(AUTOPLAY_LABELS[autoplay.mode]);
 }
 
@@ -849,6 +874,7 @@ function closeOverlay({ switching = false } = {}) {
   watchOverlayViewport(false);
   overlayEntry = null;
   if (switching) return;
+  shufflePlayback = null;
   document.body.style.overflow = "";
   if (document.fullscreenElement) document.exitFullscreen().catch(() => {});
   // 最後に表示していたファイルの行を強調して、どこにいたか分かるようにする。
@@ -1579,7 +1605,7 @@ const COMIC_MENU_ITEMS = [
     // idは保存済みのタップエリア設定と合わせるため据え置く（中身は種類を問わない前後の項目）。
     label: nookText("前のコンテンツ"),
     icon: () => COMIC_ICONS.prevZip,
-    disabled: () => !siblingMedia(comicState.entry).prev,
+    disabled: () => !playbackNeighbors(comicState.entry).prev,
     // ボタンは⏮⏭と重なるので中央カードには出さない（タップエリアへの割り当てでは使える）。
     hidden: () => true,
     run: () => moveContent(-1),
@@ -1588,7 +1614,7 @@ const COMIC_MENU_ITEMS = [
     id: "nextZip",
     label: nookText("次のコンテンツ"),
     icon: () => COMIC_ICONS.nextZip,
-    disabled: () => !siblingMedia(comicState.entry).next,
+    disabled: () => !playbackNeighbors(comicState.entry).next,
     hidden: () => true,
     run: () => moveContent(1),
   },
@@ -1875,8 +1901,8 @@ function renderComicMenu() {
     }
   }
   comic.desktop.replaceChildren(side, card, ...(corner.childElementCount ? [corner] : []));
-  // ⏮⏭は先頭・末尾で押せなくする（一覧の並びの前後の項目）。
-  const { prev, next } = siblingMedia(comicState.entry);
+  // 前後に移れる項目があるときだけ⏮⏭を有効にする。
+  const { prev, next } = playbackNeighbors(comicState.entry);
   comicNav.prev.disabled = !prev;
   comicNav.next.disabled = !next;
   updateComicPageButtons();
@@ -2277,6 +2303,7 @@ function closeComic({ switching = false } = {}) {
   comicState.editing = false;
   comicRendering = false;
   if (switching) return;
+  shufflePlayback = null;
   document.body.style.overflow = "";
   if (document.fullscreenElement) document.exitFullscreen().catch(() => {});
   // 最後に表示していた書庫（前後のZIPで移っていれば移った先）の行を強調する。
