@@ -350,13 +350,13 @@
   }
 }
 
-/* 縦フィット: 高さいっぱいに広げ、はみ出した左右はドラッグで動かす（枠より狭ければ左右中央）。 */
-.comic-pages:not(.fit-width) .comic-stage {
+/* 全体表示は表示枠に収め、縦フィットでは高さいっぱいに広げて左右に動かせるようにする。 */
+.comic-pages:not(.fit-width, .fit-page) .comic-stage {
   width: max-content;
 }
 
-.comic-pages:not(.fit-width) img,
-.comic-pages.spread:not(.fit-width) img {
+.comic-pages:not(.fit-width, .fit-page) img,
+.comic-pages.spread:not(.fit-width, .fit-page) img {
   flex: none;
   width: auto;
   height: 100%;

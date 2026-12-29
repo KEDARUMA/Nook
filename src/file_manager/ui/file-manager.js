@@ -6036,9 +6036,14 @@ function pullRefreshBlocked() {
 
 // イベント: タッチ端末でページの一番上から下へ引っ張って離すと、ページ全体を再読み込みする。
 // ホーム画面のアプリ表示にはブラウザ標準の引っ張って更新がないため自前で作る。
+// 定数: iPhoneのホーム画面から開いた場合は、一覧の引っ張り更新を無効にする。
+const disablePullRefresh = homePlatform === "iphone" &&
+  (navigator.standalone === true || window.matchMedia("(display-mode: standalone), (display-mode: fullscreen)").matches);
+document.documentElement.classList.toggle("no-pull-refresh", disablePullRefresh);
+
 // iPhoneの沈み込み（バウンス）で出るすき間はページの外で要素を描けないため、一番上で下へ引いたときだけ標準の沈み込みを止め、
 // 上部メニュー・一覧・サイドバーを自前で下げてすき間を作り、その中にリロードアイコンを出す。
-if (IS_TOUCH) {
+if (IS_TOUCH && !disablePullRefresh) {
   const indicator = document.getElementById("pull-refresh");
   const root = document.documentElement;
   let pullTracking = false;

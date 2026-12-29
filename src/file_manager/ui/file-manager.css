@@ -108,6 +108,11 @@ body {
   -webkit-text-size-adjust: 100%;
 }
 
+/* iPhoneのホーム画面から開いた場合は、縦スクロール端での引っ張りを止める。 */
+html.no-pull-refresh {
+  overscroll-behavior-y: none;
+}
+
 /* ダイアログの内側だけでスクロールし、背景の慣性・引っ張りを止める。 */
 html:has(dialog[open]) {
   overflow: hidden;

@@ -1632,7 +1632,10 @@ const COMIC_MENU_ITEMS = [
     id: "fit",
     label: nookText("横／縦フィット"),
     icon: () => (comicState.fitWidth ? COMIC_ICONS.fitWidth : COMIC_ICONS.fitHeight),
-    title: () => (comicState.fitWidth ? nookText("横フィット（縦フィットにする）") : nookText("縦フィット（横フィットにする）")),
+    title: () => {
+      if (comicState.fitWidth === null && !comicState.ebookFrame) return nookText("横／縦フィット");
+      return comicState.fitWidth ? nookText("横フィット（縦フィットにする）") : nookText("縦フィット（横フィットにする）");
+    },
     disabled: () => Boolean(comicState.ebookFrame && !comicState.ebookToc),
     run: () => toggleComicFit(),
   },
@@ -1970,7 +1973,8 @@ function renderComic() {
     comicRendering = false;
     resetSlideTimer();
     comic.pages.classList.toggle("spread", spread);
-    comic.pages.classList.toggle("fit-width", fitWidth);
+    comic.pages.classList.toggle("fit-width", fitWidth === true);
+    comic.pages.classList.toggle("fit-page", fitWidth === null);
     // 右綴じのため、若いページを右に置く（右から左へ並べる）。
     comic.stage.replaceChildren(...entries.map((item) => item.image));
     comicShownPages = group;
@@ -2090,7 +2094,7 @@ function toggleComicSpread() {
   renderComic();
 }
 
-// 関数: 縦フィット（全体表示）・横フィット（幅いっぱい・上下スクロール）を切り替える。
+// 関数: 横・縦フィットを切り替える。全体表示からは先に横フィットへ切り替える。
 function toggleComicFit() {
   comicState.fitWidth = !comicState.fitWidth;
   if (comicState.ebookFrame) {
@@ -2214,9 +2218,17 @@ function startComic(entry, { switching = false } = {}) {
 // 状態: タップエリアの機能を実行中か（その間に開いた画像・書庫ではメニューを出さない）。
 let comicTapQuiet = false;
 
+// 関数: スマホで別の画像・作品を開くたびに、全体表示の倍率と位置へ戻す。
+function resetMobileComicFit() {
+  if (!IS_TOUCH) return;
+  comicState.fitWidth = null;
+  resetComicZoom();
+}
+
 // 関数: 画像を1枚だけのページとして表示する（ページ送りはなく、前後は一覧の並びの項目へ移る）。
 function loadImageComic(entry) {
   clearEbookFrame();
+  resetMobileComicFit();
   Object.assign(comicState, { entry, images: [entry], count: 1, index: 0, parity: 1, key: "" });
   comic.root.classList.remove("comic-loading");
   comic.root.classList.add("comic-images");
@@ -2234,7 +2246,7 @@ function replaceComicImage(oldPath, entry) {
   if (position >= 0) images[position] = entry;
 }
 
-// 関数: 書庫を展開して1ページ目を表示する。前後のZIPへ移るときは見開き・フィット・倍率・フルスクリーンを保つ。
+// 関数: 書庫を展開して指定ページを表示する。スマホでは新しい作品を全体表示で開く。
 async function loadComic(entry, startPage = 0) {
   clearEbookFrame();
   // タップエリアの機能で移ったときは、展開中・展開後ともメニューを出さない（「展開中…」だけ出す）。
@@ -2244,6 +2256,7 @@ async function loadComic(entry, startPage = 0) {
   clearComicImages();
   const extension = entry.name.split(".").pop().toLowerCase();
   const ebook = EBOOK_EXTENSIONS.includes(extension);
+  if (!ebook) resetMobileComicFit();
   comic.counter.textContent = nookText(ebook || extension === "pdf" ? "読み込み中…" : "展開中…");
   // 展開中はアイコンを消していても「展開中…」を見せる。
   comic.root.classList.add("comic-loading");
