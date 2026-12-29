@@ -12,15 +12,15 @@ Nook is a browser-based file manager for the photos, videos, e-books, and comics
 
 [Watch the Nook demo on YouTube](https://youtu.be/47q1hHTLwo0)
 
-**The server requires Windows, WSL 2, and a CUDA-capable NVIDIA graphics card.** You can browse and organize files from a PC or phone on the same LAN.
+**The server requires Windows, WSL 2, and a CUDA-capable NVIDIA graphics card with BF16 support.** You can browse and organize files from a PC or phone on the same LAN.
 
 ## Features
 
 1. **Browse your NAS.** Browse tens of thousands of photos, videos, e-books, and comics in a list or thumbnail grid. The 3×3 thumbnails show representative video scenes or pages so you can scan a file before opening it.
 2. **Preview media.** View images and videos in place. Read EPUB, PDF, CBZ, CBR, and DRM-free AZW3 and MOBI in the built-in viewer, with single-page and two-page spread modes. Play through the current list in order or shuffle it.
 3. **Manage files.** Copy, move, rename, delete, and tag files from the list or preview.
-4. **Search names and content.** Use keywords to search file names or what's shown in images and videos. You can also search using a reference image or video.
-5. **Find similar files.** Use a reference image or video to find similar files. Group similar files together and compare them in the preview.
+4. **Search names and content.** Search by file name or describe what you're looking for across images, videos, music and other audio files, and supported documents and e-books.
+5. **Find similar files.** Use a supported file, such as a photo, video, or music track, as a reference to find similar content. Group similar images and videos and compare them in the preview.
 6. **Remove duplicates.** Detect files with identical contents, review the candidates, and remove duplicates in bulk.
 7. **Manage tags.** Apply tags to multiple files at once and combine tags to narrow the list. Set the text color and background pattern for each tag.
 8. **Share search results.** Copy a URL to a search result or group of similar files and open it on another device that can reach the same server.
@@ -33,7 +33,7 @@ Nook is a browser-based file manager for the photos, videos, e-books, and comics
 | Item | Requirement |
 | --- | --- |
 | Server PC | Windows with WSL 2. Nook uses a dedicated Ubuntu 24.04.5 distribution named `nook`. |
-| GPU | A CUDA-capable NVIDIA graphics card and a Windows NVIDIA driver that supports CUDA 12.8. WSL uses the Windows driver. |
+| GPU | A BF16-capable NVIDIA CUDA graphics card and a Windows NVIDIA driver that supports CUDA 12.8. WSL uses the Windows driver. |
 | Storage | Put the repository on a local drive with a drive letter, such as `D:\Workshop\nook`. Allow space for the WSL virtual disk, models, and search data. |
 | NAS | An SMB share accessible from Windows. To move, copy, or delete files, the account used for the share needs the corresponding permissions. |
 | First-time setup | Internet access to download the Ubuntu image, Python dependencies, and models. |
@@ -73,7 +73,7 @@ Check WSL 2 and the GPU with `wsl.exe --version`, `wsl.exe --status`, and `nvidi
 & .\scripts\recreate.ps1 -RunSmokeTest
 ```
 
-The script registers the dedicated `nook` distribution under `.wsl\nook\` and sets up Python, FFmpeg, the models, and Qdrant. It adds the NAS shares to `/etc/fstab` so they mount at startup. `-RunSmokeTest` checks that the environment can index and search text, images, and videos. If `nook` already exists, the script verifies its registered location before reusing it.
+The script registers the dedicated `nook` distribution under `.wsl\nook\` and sets up Python, FFmpeg, EmbeddingGemma 2 and LanceDB for the file manager, and Jina and Qdrant for the standalone RAG CLI. It adds the NAS shares to `/etc/fstab` so they mount at startup. `-RunSmokeTest` checks text, image, and video indexing and search through the standalone CLI. If `nook` already exists, the script verifies its registered location before reusing it.
 
 ### 4. Open the file manager
 
@@ -142,7 +142,7 @@ Right-click a file or folder, or select **⋮** on its row or thumbnail. The ava
 | Back | Returns to the previous location. |
 | Copy to destination / Move to destination | Copies or moves the checked items to the chosen destination. Right-click or press and hold to open the destination history. |
 | Make it a destination | Sets the current folder as the destination for copy or move. Right-click or press and hold to choose a recent destination. |
-| Search | Searches file names or content by keyword. Select or drop a reference image or video to search for similar files. |
+| Search | Searches file names or content by keyword. Use a supported file, such as a photo, video, or music track, as a reference to find similar content. |
 | Filter by tag | Immediately shows files under the selected folder that have all checked tags. Clear all tags to return to the original list. |
 | Bookmarks | Saves the current location and file selection so you can reopen them later. |
 | Delete | Deletes checked items. Right-click or press and hold to delete the current folder. |
@@ -211,16 +211,26 @@ Open `http://localhost:18766/` and run **Sync** on first use. The demo stores it
 | Tag definitions and assignments | `/home/nook/runtime/ui_stars.json` |
 | Shared search results and similarity groups | `/home/nook/runtime/search-result-shares/` and `/home/nook/runtime/similar-group-shares/` |
 | Event trimmer settings and uploaded references | `/home/nook/runtime/event-trimmer.json` and `/home/nook/runtime/event-trimmer-references/` |
-| Qdrant data | `/home/nook/runtime/qdrant-server/storage/` |
-| Source code | [File manager](src/file_manager/), [preview](src/viewer/), [RAG and CLI](src/rag/), [setup and operations scripts](scripts/) |
+| Standalone RAG CLI data | `/home/nook/runtime/qdrant-server/storage/` |
+| Source code | [File manager](src/file_manager/), [preview](src/viewer/), [multimodal search](src/file_manager/content_search/), [standalone RAG CLI](src/rag/), [setup and operations scripts](scripts/) |
 
 The file manager lists the files in its ledger. Use **Sync** to pick up changes made directly on the NAS. Moves, deletions, and other file manager actions update both the share and the ledger.
 
-The file manager runs EmbeddingGemma 2 in BF16 on a CUDA GPU, truncates and normalizes vectors to 256 dimensions, and stores them in LanceDB. Float32 storage preserves the BF16 values. Content search covers text, images, video, audio, PDFs, and archives such as comic books. Audio files can also serve as similarity search references. Use **Sync** after upgrading to populate the new index. Existing file records, tags, and Qdrant data are preserved.
+### Multimodal search and technology stack
 
-WSL runs Python 3.12 and the CUDA 12.8 build of PyTorch. [requirements-file-manager-rag.txt](requirements-file-manager-rag.txt) pins the file manager's search dependencies, and [model-cache.json](model-cache.json) pins the model revision. After setup, the model loads from the local cache.
+The file manager uses EmbeddingGemma 2 for content and similarity search across plain text, images, videos, music and other audio, PDFs, EPUBs, and supported archives such as comic books. Music and audio search uses the recorded sound. Search with a description such as “solo acoustic guitar,” or use an existing track to find similar content. Supported audio extensions are `.wav`, `.mp3`, `.flac`, `.m4a`, `.aac`, `.ogg`, `.opus`, and `.wma`. Use **Sync** after upgrading to index eligible files.
 
-RAG registration runs in a separate process. The runtime directory contains progress in `explorer_rag_index.json` and logs in `logs/explorer-rag-index.log`. If registration stops, run it again to process the remaining files. The standalone RAG CLI continues to use Jina and Qdrant.
+| Layer | Technology |
+| --- | --- |
+| Server and interface | Python 3.12 HTTP server on Ubuntu 24.04.5 in WSL 2, with an HTML, CSS, and JavaScript interface |
+| Media processing | FFmpeg decodes audio into 30-second mono segments at 16 kHz. PyAV samples video frames. |
+| Embeddings | EmbeddingGemma 2 via Sentence Transformers and Transformers, with PyTorch 2.11 on CUDA 12.8. The model runs in BF16, and the vectors are truncated to 256 dimensions and normalized. |
+| Search index | LanceDB (`explorer_multimodal`) stores vectors in float32 to preserve BF16 values. SQLite tracks which files have been indexed. |
+| Standalone RAG CLI | Jina models and Qdrant (`rag_multimodal`) |
+
+[requirements-file-manager-rag.txt](requirements-file-manager-rag.txt) pins search dependencies, and [model-cache.json](model-cache.json) pins the model revision. After setup, the model loads from the local cache.
+
+Indexing runs in a separate process. The runtime directory contains progress in `explorer_rag_index.json` and logs in `logs/explorer-rag-index.log`. If indexing stops, run **Sync** again to process the remaining files.
 
 ### Command-line checks
 
@@ -237,7 +247,7 @@ Run these commands from the repository root inside the dedicated WSL distributio
 /home/nook/runtime/.venv/bin/python -B -m unittest discover -s tests -v
 ```
 
-The bundled data is indexed incrementally in the standalone `rag_multimodal` collection in each PC's WSL environment. The file manager uses `explorer_multimodal`.
+The bundled data is indexed incrementally in the standalone Qdrant collection `rag_multimodal` in each PC's WSL environment.
 
 `src/rag/index.py --rebuild` clears the entire standalone RAG collection and its registration history, then rebuilds it from the specified folders. If you pass only the bundled test folder, the rebuilt collection contains only the bundled data.
 

@@ -12,7 +12,7 @@ Nook（ヌック）は、NASにため込んだ画像・動画・電子書籍・�
 
 [Nookの動作デモを見る（YouTube）](https://youtu.be/47q1hHTLwo0)
 
-**サーバーの動作には Windows、WSL 2、CUDA対応のNVIDIA製グラフィックボードが必須です。** 閲覧や整理は、同じLANにあるPCやスマートフォンのブラウザーで行えます。
+**サーバーの動作にはWindows、WSL 2、CUDAとBF16に対応するNVIDIA製グラフィックボードが必要です。** 閲覧や整理は、同じLANにあるPCやスマートフォンのブラウザーで行えます。
 
 ## 主な機能
 
@@ -23,9 +23,9 @@ Nook（ヌック）は、NASにため込んだ画像・動画・電子書籍・�
 3. **ファイル操作：**\
    一覧やプレビューから、コピー・移動・名前変更・削除・タグ付けができます。
 4. **ファイル名・内容検索：**\
-   ファイル名や、画像・動画に写っている内容をキーワードで検索できます。画像・動画を見本にした検索にも対応します。
+   ファイル名で検索できます。探したい内容を言葉で入力すると、画像・動画・音楽などの音声ファイルや、対応する文書・電子書籍を横断して探せます。
 5. **類似検索：**\
-   見本の画像・動画に似たファイルを探せます。似ているファイルをグループに並べ、プレビューで見比べられます。
+   画像・動画・音楽など、対応するファイルを見本にして似た内容を探せます。似ている画像や動画をグループに並べ、プレビューで見比べられます。
 6. **重複削除：**\
    内容が同一のファイルを検出します。候補を確認したあと、重複分を一括で自動削除できます。
 7. **タグ管理：**\
@@ -44,7 +44,7 @@ Nook（ヌック）は、NASにため込んだ画像・動画・電子書籍・�
 | 項目 | 要件 |
 | --- | --- |
 | サーバーPC | WindowsとWSL 2。専用のUbuntu 24.04.5ディストリビューション `nook` を使います |
-| GPU | CUDA対応のNVIDIA製グラフィックボードと、CUDA 12.8に対応するWindows用NVIDIAドライバー。WSLではWindows側のドライバーを使います |
+| GPU | BF16をサポートするCUDA対応のNVIDIA製グラフィックボードと、CUDA 12.8に対応するWindows用NVIDIAドライバー。WSLではWindows側のドライバーを使います |
 | 保存先 | リポジトリは `D:\Workshop\nook` のようなドライブ文字付きのローカルパスに置きます。WSL仮想ディスク、モデル、検索データを保存する空き容量が必要です |
 | NAS | WindowsからアクセスできるSMB共有。共有上で移動・コピー・削除するには、操作に応じた権限が必要です |
 | 初回セットアップ | Ubuntuイメージ、Pythonの依存関係、モデルを取得するためのインターネット接続が必要です |
@@ -96,7 +96,7 @@ S3の認証はNookを実行するWSLユーザーのAWSプロファイル、ま�
 & .\scripts\recreate.ps1 -RunSmokeTest
 ```
 
-専用の `nook` ディストリビューションを `.wsl\nook\` に登録し、Python環境、FFmpeg、モデル、Qdrantを準備します。NAS共有は `/etc/fstab` に登録され、起動時にマウントされます。`-RunSmokeTest` は同じ環境でTXT・画像・動画の登録と検索を確認します。既存の `nook` を利用する場合は、スクリプトが登録先を照合します。
+専用の `nook` ディストリビューションを `.wsl\nook\` に登録し、Python環境、FFmpeg、ファイルマネージャー用のEmbeddingGemma 2とLanceDB、単体RAG CLI用のJinaとQdrantを準備します。NAS共有は `/etc/fstab` に登録され、起動時にマウントされます。`-RunSmokeTest` は単体CLIでTXT・画像・動画の登録と検索を確認します。既存の `nook` を利用する場合は、スクリプトが登録先を照合します。
 
 ### 4. ファイルマネージャーを開く
 
@@ -165,7 +165,7 @@ Eventトリマーは見本ファイル、対象フォルダー、検索しきい
 | 戻る | 直前に表示していた場所へ戻ります。 |
 | 宛先へコピー／宛先へ移動 | 選択した項目を指定済みの宛先にコピー・移動します。右クリック・長押しで宛先の履歴を開けます。 |
 | 宛先にする | 現在のフォルダーをコピー・移動先に指定します。右クリック・長押しで履歴から選べます。 |
-| 検索 | ファイル名や内容をキーワードで探します。見本の画像・動画を選ぶかドロップして類似検索もできます。 |
+| 検索 | ファイル名や内容をキーワードで探します。画像・動画・音楽など、対応するファイルを見本に類似検索もできます。 |
 | タグで絞り込む | 対象フォルダー以下から、選んだタグがすべて付いたファイルを即時表示します。全チェックを外すと元の一覧に戻ります。 |
 | ブックマーク | 現在地やファイルの選択状態を保存し、後で開けます。 |
 | 削除 | チェックした項目を削除します。右クリック・長押しは現在のフォルダーを削除する操作です。 |
@@ -234,16 +234,26 @@ Eventトリマーは見本ファイル、対象フォルダー、検索しきい
 | タグの定義と付与状態 | `/home/nook/runtime/ui_stars.json` |
 | 共有URLの検索結果と類似グループ | `/home/nook/runtime/search-result-shares/` と `/home/nook/runtime/similar-group-shares/` |
 | Eventトリマーの設定とアップロードした見本 | `/home/nook/runtime/event-trimmer.json` と `/home/nook/runtime/event-trimmer-references/` |
-| Qdrantのデータ | `/home/nook/runtime/qdrant-server/storage/` |
-| 実装 | [ファイルマネージャー](src/file_manager/)、[プレビュー](src/viewer/)、[RAG・CLI](src/rag/)、[セットアップ・運用スクリプト](scripts/) |
+| 単体RAG CLIのデータ | `/home/nook/runtime/qdrant-server/storage/` |
+| 実装 | [ファイルマネージャー](src/file_manager/)、[プレビュー](src/viewer/)、[マルチモーダル検索](src/file_manager/content_search/)、[単体RAG CLI](src/rag/)、[セットアップ・運用スクリプト](scripts/) |
 
 ファイル台帳に載るファイルが一覧の対象です。NAS側からファイルを追加・変更した場合は「同期」で反映します。ファイルマネージャー上の移動・削除などは共有上のファイルと台帳に反映します。
 
-ファイルマネージャーの内容検索は、EmbeddingGemma 2をCUDA GPUでBF16実行し、256次元に切り詰めて正規化したベクトルをLanceDBに保存します。保存にはBF16の値を保てるfloat32を使います。TXT、画像、動画、音声、PDF、コミックなどの書庫を横断して検索でき、音声ファイルは類似検索の見本にも使えます。アップグレード後は「同期」で新しい索引へ登録します。既存の台帳、タグ、旧Qdrantデータは保持します。
+### マルチモーダル検索と技術スタック
 
-WSL内でPython 3.12とCUDA 12.8版PyTorchを使います。ファイルマネージャーのRAG依存関係は [requirements-file-manager-rag.txt](requirements-file-manager-rag.txt)、モデルのリビジョンは [model-cache.json](model-cache.json) に固定しています。セットアップ後のモデル実行では取得済みのキャッシュを使います。
+ファイルマネージャーはEmbeddingGemma 2を使い、TXT、画像、動画、音声、PDF、EPUB、対応するコミック書庫などの内容を横断して検索できます。音楽は録音された音をもとに、「アコースティックギターの独奏」のような言葉で探したり、手元の曲に似た内容を探したりできます。対応する音声ファイルの拡張子は `.wav`、`.mp3`、`.flac`、`.m4a`、`.aac`、`.ogg`、`.opus`、`.wma` です。アップグレード後は「同期」で対象ファイルを索引に登録します。
 
-RAG登録は別プロセスで実行します。進捗はランタイムの `explorer_rag_index.json`、ログは `logs/explorer-rag-index.log` に記録されます。途中で止まった場合は、次の登録で未処理分を進められます。単体RAG CLIは既存のJinaとQdrant環境を使用します。
+| 項目 | 使用技術 |
+| --- | --- |
+| サーバー・画面 | WSL 2のUbuntu 24.04.5でPython 3.12のHTTPサーバーを実行。画面はHTML、CSS、JavaScript |
+| メディア処理 | FFmpegで音声を16 kHzのモノラルに変換して30秒単位で処理。動画のフレーム抽出にはPyAVを使用 |
+| 埋め込み | Sentence TransformersとTransformersでEmbeddingGemma 2を実行。PyTorch 2.11とCUDA 12.8でBF16を使用し、ベクトルを256次元に切り詰めて正規化 |
+| 検索インデックス | LanceDB（`explorer_multimodal`）にBF16の値を保てるfloat32形式でベクトルを保存。ファイルごとの登録状態はSQLiteで管理 |
+| 単体RAG CLI | JinaのモデルとQdrant（`rag_multimodal`） |
+
+検索の依存関係は [requirements-file-manager-rag.txt](requirements-file-manager-rag.txt)、モデルのリビジョンは [model-cache.json](model-cache.json) に固定しています。セットアップ後のモデル実行では取得済みのキャッシュを使います。
+
+索引登録は別プロセスで実行します。進捗はランタイムの `explorer_rag_index.json`、ログは `logs/explorer-rag-index.log` に記録されます。途中で止まった場合は、再度「同期」すると未処理分を登録できます。
 
 ### コマンドでの確認
 
@@ -260,7 +270,7 @@ RAG登録は別プロセスで実行します。進捗はランタイムの `exp
 /home/nook/runtime/.venv/bin/python -B -m unittest discover -s tests -v
 ```
 
-同梱データは各PCのWSLにある独立RAG用の `rag_multimodal` に差分登録されます。ファイルマネージャーの検索は `explorer_multimodal` を使います。
+同梱データは、各PCのWSLにある単体RAG CLI用のQdrantコレクション `rag_multimodal` に差分登録されます。
 
 `src/rag/index.py --rebuild` は、独立RAGのコレクション全体と登録履歴を消去し、指定したフォルダーから作り直します。同梱データのフォルダーだけを指定した場合は、同梱データだけが再登録されます。
 
