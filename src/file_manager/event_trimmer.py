@@ -97,6 +97,11 @@ def reference_file(ledger_path: Path, name: str) -> Path:
     return directory / name
 
 
+def embedding_name(setting_id: str) -> str:
+    """新モデルの見本ベクトルを旧キャッシュとは異なる名前で保存する。"""
+    return f"{uuid.uuid5(uuid.NAMESPACE_URL, f'embeddinggemma2-256:{setting_id}').hex}.json"
+
+
 def store_reference(ledger_path: Path, suffix: str, stream, length: int) -> str:
     """選択・ドロップされた見本を、全バイト受け取ってから公開する。"""
     name = f"{uuid.uuid4().hex}{suffix}"

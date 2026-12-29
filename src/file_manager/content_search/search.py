@@ -13,7 +13,7 @@ from .indexer import ExtractPages, build_points, content_id_of, file_kind
 MAX_CONTENT_RESULTS = 200
 # 定数: 1つの検索ベクトルで取るポイント数（同じファイルのフレーム・ページが並ぶため多めに取る）。
 QUERY_POINTS = 400
-# 定数: Qdrant側で内容IDに絞る上限（超えたら絞らずに取り、後で範囲外を除く）。
+# 定数: 1回で扱う内容IDの上限。広い範囲は分割する。
 SCOPE_FILTER_LIMIT = 5000
 # 定数: 類似検索で使うベクトルの最大数（動画のフレーム・書庫のページから等間隔に選ぶ）。
 MAX_QUERY_VECTORS = 24
@@ -71,7 +71,7 @@ def _search_vectors(
         filters = [store.content_filter(scope, exclude) for scope in scopes]
         options = {} if threshold is None else {"score_threshold": threshold}
         best: dict[str, tuple[float, dict]] = {}
-        client = store.open_client()
+        client = store.open_client(state_path)
         try:
             done = 0
             total = len(vectors) * len(filters)
@@ -124,7 +124,7 @@ def search_text(
 
     embedder = get_embedder()
     report_progress("embedding", 0, 0)
-    vectors = list(embedder.embed_texts([query]))
+    vectors = list(embedder.embed_queries([query]))
     return _search_vectors(vectors, scope_keys, state_path, report_progress=report_progress, allow_path=allow_path)
 
 
@@ -140,7 +140,7 @@ def search_similar(
     if file_kind(real_path.name) is None:
         raise ValueError("類似検索できない種類のファイルです")
     content_id = content_id_of(real_path)
-    with closing(store.open_client()) as client:
+    with closing(store.open_client(state_path)) as client:
         vectors = _reference_vectors(client, real_path, content_id, extract_pages, report_progress=report_progress)
     return _search_vectors(vectors, scope_keys, state_path, exclude=content_id, report_progress=report_progress,
                            allow_path=allow_path)
@@ -194,7 +194,7 @@ def search_references(
 
     vectors = []
     seen = set()
-    with closing(store.open_client()) as client:
+    with closing(store.open_client(state_path)) as client:
         for path in references:
             content_id = content_id_of(path)
             if content_id not in seen:
@@ -239,7 +239,7 @@ def search_event_videos(
     if not reference_vectors:
         raise ValueError("事前に見本のエンベディングを行ってください")
     query = normalize_vectors(reference_vectors)
-    with closing(store.open_client()) as client:
+    with closing(store.open_client(state_path)) as client:
         for start in range(0, len(ids), SCOPE_FILTER_LIMIT):
             batch = ids[start:start + SCOPE_FILTER_LIMIT]
             query_filter = store.content_filter(batch)

@@ -20,7 +20,7 @@ from .group_matrix import CUDA_FRAME_BLOCK, cuda_backend, pairs_to_verify, uploa
 
 # 定数: 1回に取得するベクトル数。
 VECTOR_PAGE_SIZE = 512
-# 定数: 1つのQdrantフィルターで絞り込む内容IDの件数。
+# 定数: 1つのLanceDBフィルターで絞り込む内容IDの件数。
 VECTOR_CONTENT_BATCH_SIZE = 256
 # 定数: 同点の組み合わせを処理する従来の並び順の単位。
 LEGACY_COMPARE_BLOCK_SIZE = 16
@@ -194,7 +194,7 @@ def registered_groups(
     groups = []
     counts = {content_id: count for by_id in contents for content_id, (count, _) in by_id.items()}
     with ExitStack() as resources:
-        with closing(store.open_client()) as client:
+        with closing(store.open_client(state_path)) as client:
             vectors_by_id = _read_group_vectors(
                 client, store, counts, state_path.parent, resources, check_cancelled, report_progress,
             )

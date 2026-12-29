@@ -44,7 +44,7 @@ if ($Mode -eq 'Demo') {
         $ConfigPath = Get-NookConfigPath $ProjectRoot 'output/demo/nook.recovery.config.json' 'output/demo/.env.recovery'
         $RecoveryRuntime = '/home/nook/runtime/demo-recovery'
         $ServerOptions = @('--ledger', "$RecoveryRuntime/file_ledger.sqlite3", '--stars', "$RecoveryRuntime/ui_stars.json",
-            '--rag-state', "$RecoveryRuntime/explorer_rag.sqlite3", '--comic-cache', "$RecoveryRuntime/comics")
+            '--rag-state', "$RecoveryRuntime/explorer_rag_gemma2_256.sqlite3", '--comic-cache', "$RecoveryRuntime/comics")
     } else {
         $ConfigPath = Get-NookConfigPath $ProjectRoot $ModeConfig.Config $ModeConfig.LegacyConfig
     }
@@ -54,9 +54,15 @@ if ($Mode -eq 'Demo') {
 Write-Host "ファイルマネージャーを起動します: http://localhost:$Port/"
 Write-Host '停止するには Ctrl+C を押してください。'
 
-# 一覧・操作は標準ライブラリのみで動く。モデルとQdrantは内容検索・RAG登録を初めて使ったときに起動する。
+# ファイルマネージャーの検索・登録ワーカーは専用仮想環境を共有する。
+$FileManagerPython = '/home/nook/runtime/.venv-file-manager-rag/bin/python'
+& wsl.exe --distribution $DistroName --cd $WslProjectRoot --user nook --exec bash scripts/prepare-file-manager-rag.sh
+if ($LASTEXITCODE -ne 0) {
+    Write-Warning '内容検索の実行環境を準備できませんでした。ファイル一覧とファイル名検索は使用できます。'
+    $FileManagerPython = '/home/nook/runtime/.venv/bin/python'
+}
 & wsl.exe --distribution $DistroName --cd $WslProjectRoot --user nook --exec `
-    /usr/bin/env @LinuxEnvironment /home/nook/runtime/.venv/bin/python src/file_manager/server.py --host $ListenAddress --port $Port @ServerOptions
+    /usr/bin/env @LinuxEnvironment $FileManagerPython src/file_manager/server.py --host $ListenAddress --port $Port @ServerOptions
 
 $WslExitCode = $LASTEXITCODE
 if ($WslExitCode -ne 0) {

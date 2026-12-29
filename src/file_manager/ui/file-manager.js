@@ -1318,7 +1318,7 @@ function hitLabel(entry) {
   const parts = [hit.exact ? nookText("本文一致") : nookText`一致 ${Math.round((entry.score || 0) * 100)}%`];
   if (hit.chapter_title) parts.push(hit.chapter_title);
   if (hit.member) parts.push(nookText`書庫内: ${hit.member}`);
-  if (hit.type === "video_frame" && typeof hit.time === "number") parts.push(formatTime(hit.time));
+  if ((hit.type === "video_frame" || hit.type === "audio_segment") && typeof hit.time === "number") parts.push(formatTime(hit.time));
   if (hit.type === "comic_page" && typeof hit.page === "number") parts.push(nookText`${hit.page + 1}/${hit.page_count}ページ`);
   if (hit.type === "pdf_page" && typeof hit.page === "number") parts.push(nookText`${hit.page}/${hit.page_count}ページ`);
   if (["text", "ebook_chapter"].includes(hit.type) && hit.text) {
@@ -2354,6 +2354,7 @@ document.addEventListener("contextmenu", (event) => {
 // 定数: 似たものを検索できる（内容を登録できる）拡張子。
 const SIMILAR_EXTENSIONS = [
   "txt", "jpg", "jpeg", "png", "gif", "webp", "bmp", "mp4", "mov", "mkv", "avi", "webm", "pdf", "zip", "rar", "7z",
+  "wav", "mp3", "flac", "m4a", "aac", "ogg", "opus", "wma",
 ];
 
 // 関数: 項目のあるフォルダーを開き、その項目を強調する。

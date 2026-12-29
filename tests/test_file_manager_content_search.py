@@ -48,6 +48,8 @@ class FakeEmbedder:
     def embed_texts(self, texts):
         return [FakeVector([1.0, 0.0]) for _ in texts]
 
+    embed_queries = embed_texts
+
     def embed_images(self, paths):
         return [FakeVector([0.0, 1.0]) for _ in paths]
 
@@ -100,7 +102,10 @@ def install_fakes(points: dict, deleted: list) -> None:
 
     store = types.ModuleType("file_manager.content_search.store")
     store.COLLECTION_NAME = "test"
-    store.open_client = lambda: FakeClient(points)
+    store.Point = FakePoint
+    store.open_client = lambda state_path: FakeClient(points)
+    store.prepare_write = lambda client: None
+    store.maintain = lambda client: None
 
     def upsert_points(client, new_points):
         for point in new_points:

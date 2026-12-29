@@ -1,21 +1,23 @@
 """ファイルマネージャーRAGの登録状態DB（台帳パス→内容ID）。標準ライブラリのみで動く。
 
-Qdrantのポイントは内容ID（content_id）だけを持ち、パスはこのDBで引く。
+LanceDBのポイントは内容ID（content_id）だけを持ち、パスはこのDBで引く。
 そのため削除・移動・リネーム・コピーはこのDBの書き換えだけで済み、再ベクトル化しない。
-参照されなくなった内容のポイントは、次の登録時にQdrantから消す。
+参照されなくなった内容のポイントは、次の登録時にLanceDBから消す。
 """
 
 from __future__ import annotations
 
 import os
 import sqlite3
+from contextlib import closing
 from pathlib import Path
 from typing import Iterable
 
 from file_manager.ledger import path_missing
 
 # 定数: 登録状態DBの既定の保存先（旧RAGのindex_state.sqlite3とは別）。
-DEFAULT_STATE_PATH = Path("/home/nook/runtime/explorer_rag.sqlite3")
+STATE_SUFFIX = "_gemma2_256"
+DEFAULT_STATE_PATH = Path(f"/home/nook/runtime/explorer_rag{STATE_SUFFIX}.sqlite3")
 # 定数: 区切り文字の次の文字（「key＋区切り」で始まるパスの範囲検索の上限）。
 _AFTER_SEP = chr(ord(os.sep) + 1)
 # 定数: 状態DBのテーブル定義。
@@ -38,6 +40,21 @@ CREATE TABLE IF NOT EXISTS contents (
 """
 # 定数: 書き込み待ちの上限（ミリ秒）。登録中の書き込みと操作の追従がぶつかっても失敗させない。
 BUSY_TIMEOUT_MS = 30_000
+# 定数: 旧ベクトルの登録済みフラグを再利用しないための版。
+STATE_VERSION = 3
+
+
+def current_state_path(path: Path) -> Path:
+    """旧モデルや768次元の登録状態を、256次元の登録と分ける。"""
+    if path.stem.endswith(STATE_SUFFIX):
+        return path
+    if path.is_file():
+        with closing(sqlite3.connect(path.resolve().as_uri() + "?mode=ro", uri=True)) as connection:
+            if connection.execute("PRAGMA user_version").fetchone()[0] == STATE_VERSION:
+                return path
+    elif not path.stem.endswith("_gemma2") and not path.with_suffix(".lancedb").exists():
+        return path
+    return path.with_name(f"{path.stem.removesuffix('_gemma2')}{STATE_SUFFIX}{path.suffix}")
 
 
 def connect(state_path: Path = DEFAULT_STATE_PATH) -> sqlite3.Connection:
@@ -47,6 +64,8 @@ def connect(state_path: Path = DEFAULT_STATE_PATH) -> sqlite3.Connection:
     connection.execute(f"PRAGMA busy_timeout={BUSY_TIMEOUT_MS}")
     connection.execute("PRAGMA journal_mode=WAL")
     connection.executescript(SCHEMA)
+    if connection.execute("PRAGMA user_version").fetchone()[0] == 0:
+        connection.execute(f"PRAGMA user_version={STATE_VERSION}")
     return connection
 
 

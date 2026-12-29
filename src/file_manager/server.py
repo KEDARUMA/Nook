@@ -5328,7 +5328,7 @@ def _event_reference_vectors(
     from file_manager.content_search import search, store
 
     state = event_trimmer.state_path(ledger_path)
-    cache = event_trimmer.reference_file(ledger_path, f"{setting['id']}.json")
+    cache = event_trimmer.reference_file(ledger_path, event_trimmer.embedding_name(setting["id"]))
     stamp, content_id = _event_reference_snapshot(reference)
     same = setting.get("referenceStamp") == stamp and setting.get("contentId") == content_id
     vectors = []
@@ -5342,7 +5342,7 @@ def _event_reference_vectors(
     if vectors and _event_file_stamp(reference.stat()) == stamp:
         return vectors, stamp
     if not vectors and _event_reference_registered(rag_state_path, content_id):
-        with closing(store.open_client()) as client:
+        with closing(store.open_client(rag_state_path)) as client:
             vectors = search.registered_reference_vectors(client, content_id)
     if not vectors:
         event_trimmer.update_job(state, stage="reference_embedding", done=0, total=1)
@@ -5597,7 +5597,8 @@ def event_trimmer_action(
             reference = _event_reference(roots, ledger_path, values)
             stamp, content_id = _event_reference_snapshot(reference)
             embedded = setting.get("embeddedStamp") if setting else None
-            keep_cache = embedded == stamp and setting.get("contentId") == content_id
+            keep_cache = (embedded == stamp and setting.get("contentId") == content_id and
+                          event_trimmer.reference_file(ledger_path, event_trimmer.embedding_name(setting_id)).is_file())
             values.update(referenceStamp=stamp, contentId=content_id, embeddedStamp=embedded if keep_cache else None,
                           ready=keep_cache or _event_reference_registered(rag_state_path, content_id))
             if setting is None:
@@ -5608,13 +5609,13 @@ def event_trimmer_action(
             if old_upload and old_upload != values.get("upload"):
                 _event_remove_reference_asset(ledger_path, old_upload)
             if setting and not keep_cache:
-                _event_remove_reference_asset(ledger_path, f"{setting_id}.json")
+                _event_remove_reference_asset(ledger_path, event_trimmer.embedding_name(setting_id))
             return data
         if action == "delete" and setting is not None:
             data["settings"].remove(setting)
             event_trimmer.save(path, data)
             _event_remove_reference_asset(ledger_path, setting.get("upload"))
-            _event_remove_reference_asset(ledger_path, f"{setting_id}.json")
+            _event_remove_reference_asset(ledger_path, event_trimmer.embedding_name(setting_id))
             return data
         if action not in {"run", "retry"} or (action == "run" and setting is None):
             raise ExplorerError("Eventトリマーの設定または操作が見つかりません", 404)
@@ -6687,7 +6688,7 @@ def main() -> int:
     ExplorerRequestHandler.ledger_path = arguments.ledger
     ExplorerRequestHandler.stars_path = arguments.stars
     ExplorerRequestHandler.comic_cache_path = arguments.comic_cache
-    ExplorerRequestHandler.rag_state_path = arguments.rag_state
+    ExplorerRequestHandler.rag_state_path = rag_state.current_state_path(arguments.rag_state)
     try:
         event_trimmer_status(ExplorerRequestHandler.roots, arguments.ledger)
     except (OSError, ValueError, sqlite3.Error):

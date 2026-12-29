@@ -207,7 +207,7 @@ Open `http://localhost:18766/` and run **Sync** on first use. The demo stores it
 | Ubuntu image | `.bootstrap\ubuntu-24.04.5-wsl-amd64.wsl`, used when registering the dedicated WSL distribution |
 | Runtime data | `/home/nook/runtime/` in WSL contains the Python environment, models, caches, logs, temporary files, and application state |
 | File ledger | `/home/nook/runtime/file_ledger.sqlite3` backs the list and file operations. Update it manually with `scripts/update-ledger.py` |
-| File manager search | `/home/nook/runtime/explorer_rag.sqlite3` and the Qdrant `explorer_multimodal` collection |
+| File manager search | `/home/nook/runtime/explorer_rag_gemma2_256.sqlite3` and `/home/nook/runtime/explorer_rag_gemma2_256.lancedb/` |
 | Tag definitions and assignments | `/home/nook/runtime/ui_stars.json` |
 | Shared search results and similarity groups | `/home/nook/runtime/search-result-shares/` and `/home/nook/runtime/similar-group-shares/` |
 | Event trimmer settings and uploaded references | `/home/nook/runtime/event-trimmer.json` and `/home/nook/runtime/event-trimmer-references/` |
@@ -216,11 +216,11 @@ Open `http://localhost:18766/` and run **Sync** on first use. The demo stores it
 
 The file manager lists the files in its ledger. Use **Sync** to pick up changes made directly on the NAS. Moves, deletions, and other file manager actions update both the share and the ledger.
 
-Content search uses Jina CLIP v2 to turn text, images, and video frames into 1,024-dimensional vectors. Qdrant Server stores them as float16 in WSL. Nook indexes TXT files, images (JPG, PNG, GIF, WebP, and BMP), videos, PDFs, and archives such as comic books. Video frame extraction uses FFmpeg and PySceneDetect. PDF pages are rendered with pypdfium2.
+The file manager runs EmbeddingGemma 2 in BF16 on a CUDA GPU, truncates and normalizes vectors to 256 dimensions, and stores them in LanceDB. Float32 storage preserves the BF16 values. Content search covers text, images, video, audio, PDFs, and archives such as comic books. Audio files can also serve as similarity search references. Use **Sync** after upgrading to populate the new index. Existing file records, tags, and Qdrant data are preserved.
 
-WSL runs Python 3.12 and the CUDA 12.8 build of PyTorch. [requirements.lock](requirements.lock) pins the Python dependencies, and [model-cache.json](model-cache.json) pins the models and supporting code. After setup, the models load from the local cache.
+WSL runs Python 3.12 and the CUDA 12.8 build of PyTorch. [requirements-file-manager-rag.txt](requirements-file-manager-rag.txt) pins the file manager's search dependencies, and [model-cache.json](model-cache.json) pins the model revision. After setup, the model loads from the local cache.
 
-RAG registration runs in a separate process. The runtime directory contains progress in `explorer_rag_index.json` and logs in `logs/explorer-rag-index.log`. If registration stops, run it again to process the remaining files. File name search is available even if the model or Qdrant is unavailable.
+RAG registration runs in a separate process. The runtime directory contains progress in `explorer_rag_index.json` and logs in `logs/explorer-rag-index.log`. If registration stops, run it again to process the remaining files. The standalone RAG CLI continues to use Jina and Qdrant.
 
 ### Command-line checks
 
@@ -250,7 +250,7 @@ Get-Content .\README.md -Raw -Encoding UTF8 | codex exec -C . "Check the prerequ
 
 ## License and references
 
-Project code and documentation are available under the [MIT License](LICENSE). Third-party models, libraries, and assets have their own terms. Search uses Jina CLIP v2, which is available under CC BY-NC 4.0 for noncommercial use. The interface uses Material Symbols. [Jina CLIP v2 model card](https://huggingface.co/jinaai/jina-clip-v2) · [Material Symbols](https://github.com/google/material-design-icons)
+Project code and documentation are available under the [MIT License](LICENSE). Third-party models, libraries, and assets have their own terms. The file manager uses EmbeddingGemma 2 under Apache 2.0. The standalone CLI uses Jina CLIP v2 under CC BY-NC 4.0 for noncommercial use. The interface uses Material Symbols. [EmbeddingGemma 2 model card](https://huggingface.co/google/embeddinggemma-2) · [Jina CLIP v2 model card](https://huggingface.co/jinaai/jina-clip-v2) · [Material Symbols](https://github.com/google/material-design-icons)
 
 - [Microsoft WSL basic commands](https://learn.microsoft.com/en-us/windows/wsl/basic-commands)
 - [NVIDIA CUDA on WSL guide](https://docs.nvidia.com/cuda/wsl-user-guide/)

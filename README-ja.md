@@ -230,7 +230,7 @@ Eventトリマーは見本ファイル、対象フォルダー、検索しきい
 | Ubuntuイメージ | `.bootstrap\ubuntu-24.04.5-wsl-amd64.wsl`。専用WSLを新規登録するときに使用 |
 | ランタイムデータ | WSL内の `/home/nook/runtime/`。Python環境、モデル、キャッシュ、ログ、一時ファイル、各種状態を保存 |
 | ファイル台帳 | `/home/nook/runtime/file_ledger.sqlite3`。一覧・操作に使用。手動の台帳更新は `scripts/update-ledger.py` |
-| ファイルマネージャーの検索 | `/home/nook/runtime/explorer_rag.sqlite3` とQdrantの `explorer_multimodal` コレクション |
+| ファイルマネージャーの検索 | `/home/nook/runtime/explorer_rag_gemma2_256.sqlite3` と `/home/nook/runtime/explorer_rag_gemma2_256.lancedb/` |
 | タグの定義と付与状態 | `/home/nook/runtime/ui_stars.json` |
 | 共有URLの検索結果と類似グループ | `/home/nook/runtime/search-result-shares/` と `/home/nook/runtime/similar-group-shares/` |
 | Eventトリマーの設定とアップロードした見本 | `/home/nook/runtime/event-trimmer.json` と `/home/nook/runtime/event-trimmer-references/` |
@@ -239,11 +239,11 @@ Eventトリマーは見本ファイル、対象フォルダー、検索しきい
 
 ファイル台帳に載るファイルが一覧の対象です。NAS側からファイルを追加・変更した場合は「同期」で反映します。ファイルマネージャー上の移動・削除などは共有上のファイルと台帳に反映します。
 
-内容検索は Jina CLIP v2 を使い、テキスト・画像・動画フレームなどを1024次元のベクトルに変換します。ベクトルはWSL内のQdrant Serverにfloat16で保存します。内容登録の対象はTXT、画像（JPG・PNG・GIF・WebP・BMP）、動画、PDF、コミックなどの書庫です。動画のフレーム抽出にはFFmpegとPySceneDetect、PDFのページ画像化にはpypdfium2を使用します。
+ファイルマネージャーの内容検索は、EmbeddingGemma 2をCUDA GPUでBF16実行し、256次元に切り詰めて正規化したベクトルをLanceDBに保存します。保存にはBF16の値を保てるfloat32を使います。TXT、画像、動画、音声、PDF、コミックなどの書庫を横断して検索でき、音声ファイルは類似検索の見本にも使えます。アップグレード後は「同期」で新しい索引へ登録します。既存の台帳、タグ、旧Qdrantデータは保持します。
 
-WSL内でPython 3.12とCUDA 12.8版PyTorchを使います。Python依存関係は [requirements.lock](requirements.lock)、モデルと補助コードのリビジョンは [model-cache.json](model-cache.json) に固定しています。セットアップ後のモデル実行では取得済みのキャッシュを使います。
+WSL内でPython 3.12とCUDA 12.8版PyTorchを使います。ファイルマネージャーのRAG依存関係は [requirements-file-manager-rag.txt](requirements-file-manager-rag.txt)、モデルのリビジョンは [model-cache.json](model-cache.json) に固定しています。セットアップ後のモデル実行では取得済みのキャッシュを使います。
 
-RAG登録は別プロセスで実行します。進捗はランタイムの `explorer_rag_index.json`、ログは `logs/explorer-rag-index.log` に記録されます。途中で止まった場合は、次の登録で未処理分を進められます。モデルやQdrantを利用できない場合も、ファイル名検索は使えます。
+RAG登録は別プロセスで実行します。進捗はランタイムの `explorer_rag_index.json`、ログは `logs/explorer-rag-index.log` に記録されます。途中で止まった場合は、次の登録で未処理分を進められます。単体RAG CLIは既存のJinaとQdrant環境を使用します。
 
 ### コマンドでの確認
 
@@ -273,7 +273,7 @@ Get-Content .\README-ja.md -Raw -Encoding UTF8 | codex exec -C . "READMEの手�
 
 ## ライセンスと参照先
 
-プロジェクトで作成したコードと文書は [MITライセンス](LICENSE) です。第三者のモデル・ライブラリ・素材にはそれぞれの条件が適用されます。検索に使う Jina CLIP v2 は CC BY-NC 4.0 で提供されており、利用は非商用に限られます。画面アイコンには Material Symbols を使用しています。 [Jina CLIP v2モデルカード](https://huggingface.co/jinaai/jina-clip-v2)・[Material Symbols](https://github.com/google/material-design-icons)
+プロジェクトで作成したコードと文書は [MITライセンス](LICENSE) です。第三者のモデル・ライブラリ・素材にはそれぞれの条件が適用されます。ファイルマネージャーはApache 2.0のEmbeddingGemma 2を、単体RAG CLIは非商用のCC BY-NC 4.0で提供されるJina CLIP v2を使用します。画面アイコンには Material Symbols を使用しています。 [EmbeddingGemma 2モデルカード](https://huggingface.co/google/embeddinggemma-2)・[Jina CLIP v2モデルカード](https://huggingface.co/jinaai/jina-clip-v2)・[Material Symbols](https://github.com/google/material-design-icons)
 
 - [Microsoft WSL基本コマンド](https://learn.microsoft.com/en-us/windows/wsl/basic-commands)
 - [NVIDIA CUDA on WSLガイド](https://docs.nvidia.com/cuda/wsl-user-guide/)

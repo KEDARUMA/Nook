@@ -2,7 +2,7 @@
 
 台帳の大きさ・日時が登録時と変わったファイルだけ内容IDを計算し、未登録の内容だけベクトル化する。
 同じ内容のファイル（コピー）はベクトルを共有する。台帳から消えたファイルの登録は外し、
-どこからも参照されない内容のポイントはQdrantから消す。
+どこからも参照されない内容のポイントはLanceDBから消す。
 """
 
 from __future__ import annotations
@@ -30,6 +30,7 @@ KIND_BY_SUFFIX = {
     ".txt": "text",
     **{suffix: "image" for suffix in (".jpg", ".jpeg", ".png", ".gif", ".webp", ".bmp")},
     **{suffix: "video" for suffix in (".mp4", ".mov", ".mkv", ".avi", ".webm")},
+    **{suffix: "audio" for suffix in (".wav", ".mp3", ".flac", ".m4a", ".aac", ".ogg", ".opus", ".wma")},
     ".pdf": "pdf",
     **{suffix: "archive" for suffix in (".zip", ".rar", ".7z", ".cbz", ".cbr")},
     ".epub": "ebook",
@@ -108,9 +109,9 @@ def _has_member_files(path: Path) -> bool:
 
 def _point(content_id: str, point_type: str, unit: str, vector, payload: dict):
     """ポイントを作る。IDは内容ID・種類・単位から決まる。"""
-    from qdrant_client.models import PointStruct
+    from .store import Point
 
-    return PointStruct(
+    return Point(
         id=str(uuid.uuid5(uuid.NAMESPACE_URL, f"explorer:{content_id}:{point_type}:{unit}")),
         vector=vector.tolist(),
         payload={"content_id": content_id, "type": point_type, **payload},
@@ -160,17 +161,15 @@ def _single_points(path: Path, kind: str, content_id: str, embedder, member: str
                     {"page": page.number, "page_count": page.page_count, **extra},
                 ))
         return points
-    from rag.video import extract_video_frames
+    from .media import audio_segments, video_segments
 
-    with extract_video_frames(path) as frames:
-        vectors = embedder.embed_images([frame.path for frame in frames]) if frames else []
-        return [
-            _point(
-                content_id, "video_frame", f"{prefix}{frame.time:.3f}", vector,
-                {"time": frame.time, "scene_start": frame.scene_start, "scene_end": frame.scene_end, **extra},
-            )
-            for frame, vector in zip(frames, vectors, strict=True)
-        ]
+    segments = video_segments(path) if kind == "video" else audio_segments(path)
+    point_type = "video_frame" if kind == "video" else "audio_segment"
+    return [
+        _point(content_id, point_type, f"{prefix}{index}", embedder.embed_media(kind, samples),
+               {"time": (start + end) / 2.0, "scene_start": start, "scene_end": end, **extra})
+        for index, (start, end, samples) in enumerate(segments)
+    ]
 
 
 def _archive_points(path: Path, content_id: str, embedder, extract_pages: ExtractPages) -> list:
@@ -311,8 +310,9 @@ def run_index(
         if not track_pending or has_supported_paths or todo or removed:
             done = 0
             try:
-                client = store.open_client()
+                client = store.open_client(state_path)
                 try:
+                    store.prepare_write(client)
                     embedder = get_embedder() if todo else None
                     for path in todo:
                         progress({"total": len(todo), "done": done, "current": path})
@@ -332,6 +332,8 @@ def run_index(
                         connection.executemany("DELETE FROM contents WHERE content_id = ?", [(item,) for item in orphans])
                         connection.commit()
                     result["purged"] = len(orphans)
+                    if result["indexed"] or orphans or include_unregistered or not track_pending:
+                        store.maintain(client)
                 finally:
                     client.close()
             except Exception as error:  # noqa: BLE001  同期の結果に処理できなかったパスを残す

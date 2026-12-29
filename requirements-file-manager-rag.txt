@@ -1,0 +1,5 @@
+sentence-transformers==6.3.0
+transformers==5.27.1
+lancedb==0.42.1
+pyarrow==27.0.0
+av==19.1.0

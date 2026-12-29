@@ -16,6 +16,7 @@ HF_HOME = RUNTIME_ROOT / "cache" / "huggingface"
 HUB_CACHE = HF_HOME / "hub"
 # 定数: 推論に必要な設定・tokenizer・モデル重みだけを取得する。
 DOWNLOAD_PATTERNS = {
+    "embeddinggemma2": ["*.json", "*.jinja", "*.model", "*.safetensors"],
     "checkpoint": [
         "config.json",
         "config_sentence_transformers.json",
@@ -45,10 +46,12 @@ os.environ.pop("HF_HUB_OFFLINE", None)
 from huggingface_hub import snapshot_download
 
 
-def prepare_model_cache() -> None:
+def prepare_model_cache(*, file_manager: bool = False) -> None:
     """固定コミットを取得し、未指定revisionで参照されるmainも同じ版に固定する。"""
     pins = json.loads(MODEL_PINS_PATH.read_text(encoding="utf-8"))
     for role, entry in pins.items():
+        if (role == "embeddinggemma2") != file_manager:
+            continue
         repo_id = entry["repo_id"]
         revision = entry["revision"]
         snapshot_download(
@@ -65,4 +68,8 @@ def prepare_model_cache() -> None:
 
 
 if __name__ == "__main__":
-    prepare_model_cache()
+    import argparse
+
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--file-manager", action="store_true", help="EmbeddingGemma 2を取得する")
+    prepare_model_cache(file_manager=parser.parse_args().file_manager)

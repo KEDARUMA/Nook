@@ -145,4 +145,7 @@ runuser -u "${RAG_USER}" -- env \
 echo "Qdrant Serverを準備し、既存Local DBがあればfloat16へ移行します。"
 runuser -u "${RAG_USER}" -- "${PYTHON}" "${PROJECT_ROOT}/scripts/prepare-qdrant-server.py"
 
+echo "ファイルマネージャーのLanceDBとEmbeddingGemma 2を準備します。"
+runuser -u "${RAG_USER}" -- bash "${PROJECT_ROOT}/scripts/prepare-file-manager-rag.sh"
+
 echo "WSL内のRAG環境構築が完了しました。"
