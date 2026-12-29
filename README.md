@@ -6,9 +6,9 @@
 [![Latest version tag](https://img.shields.io/github/v/tag/KEDARUMA/Nook?sort=semver)](https://github.com/KEDARUMA/Nook/tags)
 [![Windows / WSL 2](https://img.shields.io/badge/Windows-WSL%202-0078D4)](#system-requirements)
 
-![Nook helps you browse and organize NAS photos, videos, and comics on a PC or phone](docs/images/nook-hero-en.png)
+![Nook lets you browse and organize photos, videos, and comics on local and external drives, NAS, and Amazon S3 from a PC or phone](docs/images/nook-storage-hero-en.png)
 
-Nook is a browser-based file manager for the photos, videos, e-books, and comics you've accumulated on your NAS. Find exact duplicates, similar files, and things you want to revisit, even across tens of thousands of files.
+Nook is a browser-based file manager for previewing and organizing large collections of photos, videos, e-books, and comics. It supports internal and external drives, NAS (SMB), and Amazon S3, and can find exact duplicates and similar content across tens of thousands of files.
 
 [Watch the Nook demo on YouTube](https://youtu.be/47q1hHTLwo0)
 
@@ -16,7 +16,7 @@ Nook is a browser-based file manager for the photos, videos, e-books, and comics
 
 ## Features
 
-1. **Browse your NAS.** Browse tens of thousands of photos, videos, e-books, and comics in a list or thumbnail grid. The 3×3 thumbnails show representative video scenes or pages so you can scan a file before opening it.
+1. **Browse files.** Browse tens of thousands of photos, videos, e-books, and comics in a list or thumbnail grid. The 3×3 thumbnails show representative video scenes or pages so you can scan a file before opening it.
 2. **Preview media.** View images and videos in place. Read EPUB, PDF, CBZ, CBR, and DRM-free AZW3 and MOBI in the built-in viewer, with single-page and two-page spread modes. Play through the current list in order or shuffle it.
 3. **Manage files.** Copy, move, rename, delete, and tag files from the list or preview.
 4. **Search names and content.** Search by file name or describe what you're looking for across images, videos, music and other audio files, and supported documents and e-books.
@@ -35,7 +35,7 @@ Nook is a browser-based file manager for the photos, videos, e-books, and comics
 | Server PC | Windows with WSL 2. Nook uses a dedicated Ubuntu 24.04.5 distribution named `nook`. |
 | GPU | A BF16-capable NVIDIA CUDA graphics card and a Windows NVIDIA driver that supports CUDA 12.8. WSL uses the Windows driver. |
 | Storage | Put the repository on a local drive with a drive letter, such as `D:\Workshop\nook`. Allow space for the WSL virtual disk, models, and search data. |
-| NAS | An SMB share accessible from Windows. To move, copy, or delete files, the account used for the share needs the corresponding permissions. |
+| Supported storage | Folders on internal and external drives, NAS (SMB shares), and Amazon S3. Copying, moving, and deleting files require the corresponding permissions on the connected storage. |
 | First-time setup | Internet access to download the Ubuntu image, Python dependencies, and models. |
 
 Tested on Windows 11 (OS build 10.0.26200.9168), WSL 2.4.10, a GeForce RTX 3070 with 8 GB of VRAM, and NVIDIA driver 595.95.
@@ -51,9 +51,9 @@ git clone https://github.com/KEDARUMA/Nook.git
 cd Nook
 ```
 
-### 2. Configure the NAS shares
+### 2. Configure storage connections
 
-Copy the [example configuration](nook.config.example.json) to `nook.config.json` in the repository root, then edit the values for your NAS.
+Copy the [example configuration](nook.config.example.json) to `nook.config.json` in the repository root. Keep the entries for the storage types you use and edit their connection details.
 
 ```powershell
 Copy-Item nook.config.example.json nook.config.json
@@ -73,7 +73,7 @@ Check WSL 2 and the GPU with `wsl.exe --version`, `wsl.exe --status`, and `nvidi
 & .\scripts\recreate.ps1 -RunSmokeTest
 ```
 
-The script registers the dedicated `nook` distribution under `.wsl\nook\` and sets up Python, FFmpeg, EmbeddingGemma 2 and LanceDB for the file manager, and Jina and Qdrant for the standalone RAG CLI. It adds the NAS shares to `/etc/fstab` so they mount at startup. `-RunSmokeTest` checks text, image, and video indexing and search through the standalone CLI. If `nook` already exists, the script verifies its registered location before reusing it.
+The script registers the dedicated `nook` distribution under `.wsl\nook\` and sets up Python, FFmpeg, EmbeddingGemma 2 and LanceDB for the file manager, and Jina and Qdrant for the standalone RAG CLI. If SMB shares are configured, the script adds them to `/etc/fstab` so they mount at startup. `-RunSmokeTest` checks text, image, and video indexing and search through the standalone CLI. If `nook` already exists, the script verifies its registered location before reusing it.
 
 ### 4. Open the file manager
 
@@ -81,7 +81,7 @@ The script registers the dedicated `nook` distribution under `.wsl\nook\` and se
 & .\scripts\start-file-manager.ps1
 ```
 
-Open `http://localhost:8766/` in your browser and choose **Sync** from the toolbar's **⋮** menu. Sync updates the file ledger and the RAG index, including supported files that are already in the ledger and still need indexing. The sync result shows the path and reason for each failed file.
+Open `http://localhost:8766/` in your browser and choose **Sync** from the toolbar's **⋮** menu. Sync reflects additions, changes, and deletions on connected storage in the file ledger and search index. It also indexes supported files that are already in the ledger and still need indexing. The sync result shows the path and reason for each failed file.
 
 ### 5. Open Nook on a phone or another PC
 
@@ -102,7 +102,7 @@ The script sets up port forwarding and a firewall rule for the local subnet. The
 | Menu item | Action |
 | --- | --- |
 | Copy current URL | Copies the URL of the open folder, search result, or group of similar files. Open it on any device that can reach the same Nook server. |
-| Sync | Reflects NAS changes in the ledger and search index and indexes supported files that are still missing. |
+| Sync | Reflects changes on connected storage in the ledger and search index and indexes supported files that are still missing. |
 | Repair | Repairs selected videos in bulk, or eligible videos under the current folder. |
 | Split videos longer than 10 minutes | Splits eligible long videos at scene boundaries. |
 | Event trimmer | Removes a specified time range from videos that match a reference, with time measured from the start of each video. It overwrites the original files and updates the search index. |
@@ -123,7 +123,7 @@ Right-click a file or folder, or select **⋮** on its row or thumbnail. The ava
 | --- | --- |
 | Edit tags | Adds or removes tags. Check multiple files and open this action on one of the checked files to edit their tags together. |
 | Copy to destination / Move to destination | Copies or moves items to the chosen destination. Right-click or press and hold the action to choose from recent destinations. |
-| Delete | Removes the selected item from the NAS without sending it to the Recycle Bin. |
+| Delete | Removes the selected item from its storage location without sending it to the Recycle Bin. |
 | Rename | Changes a file or folder name. |
 | Search for similar items | Uses a supported file as the reference for a similarity search. |
 | Open the location folder | Opens the original folder from search results or a group of similar files. |
@@ -187,9 +187,9 @@ Run a search with no keywords or references to list every file under the target 
 
 ## Operations and development
 
-### Use a separate NAS folder for a local demo
+### Configure separate storage for a local demo
 
-Set up `output/demo/nook.config.json` with the demo SMB share using the [example configuration](nook.config.example.json).
+Use the [example configuration](nook.config.example.json) to set up `output/demo/nook.config.json` with a local folder, SMB share, or Amazon S3 connection for the demo.
 
 ```powershell
 & .\scripts\recreate.ps1 -Mode Demo
@@ -202,7 +202,7 @@ Open `http://localhost:18766/` and run **Sync** on first use. The demo stores it
 
 | Item | Location |
 | --- | --- |
-| Original media | NAS shares configured in `nook.config.json` |
+| Original media | Local folders, SMB shares, or Amazon S3 buckets configured in `nook.config.json` |
 | WSL environment | `.wsl\nook\ext4.vhdx` |
 | Ubuntu image | `.bootstrap\ubuntu-24.04.5-wsl-amd64.wsl`, used when registering the dedicated WSL distribution |
 | Runtime data | `/home/nook/runtime/` in WSL contains the Python environment, models, caches, logs, temporary files, and application state |
@@ -214,7 +214,7 @@ Open `http://localhost:18766/` and run **Sync** on first use. The demo stores it
 | Standalone RAG CLI data | `/home/nook/runtime/qdrant-server/storage/` |
 | Source code | [File manager](src/file_manager/), [preview](src/viewer/), [multimodal search](src/file_manager/content_search/), [standalone RAG CLI](src/rag/), [setup and operations scripts](scripts/) |
 
-The file manager lists the files in its ledger. Use **Sync** to pick up changes made directly on the NAS. Moves, deletions, and other file manager actions update both the share and the ledger.
+The file manager lists the files in its ledger. Use **Sync** to pick up file changes made outside Nook. Moving or deleting files in the file manager updates both the files at their storage location and the ledger.
 
 ### Multimodal search and technology stack
 
