@@ -1450,6 +1450,10 @@ body.dragging * {
   display: block;
 }
 
+#sync-spinner-status {
+  white-space: pre-wrap;
+}
+
 @media (hover: hover) {
   .sync-spinner:is(:hover, :focus-visible) + .spinner-hint:not(:empty) {
     display: block;

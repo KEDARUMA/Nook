@@ -7,7 +7,7 @@ from contextlib import closing
 from pathlib import Path
 
 from . import state as rag_state
-from .indexer import ExtractPages, build_points, content_id_of, file_kind
+from .indexer import SCENE_CONTENT_PREFIX, ExtractPages, build_points, content_id_of, file_kind
 
 # 定数: 返すファイル数の上限。
 MAX_CONTENT_RESULTS = 200
@@ -58,7 +58,9 @@ def _search_vectors(
                     if allow_path(path):
                         allowed.setdefault(content_id, {})[path] = (path, size, mtime_ns)
         scope_contents = set(allowed) if allowed is not None else rag_state.content_ids_under(connection, scope_keys)
-        scope_contents.discard(exclude or "")
+        # 旧方式の登録が残る間も、見本自身と同じ内容は検索結果から外す。
+        excluded_ids = (exclude, exclude.removeprefix(SCENE_CONTENT_PREFIX)) if exclude else ()
+        scope_contents.difference_update(excluded_ids)
         if not scope_contents:
             return []
         if len(scope_contents) <= SCOPE_FILTER_LIMIT:
@@ -68,7 +70,7 @@ def _search_vectors(
         else:
             ids = sorted(scope_contents)
             scopes = [ids[i:i + SCOPE_FILTER_LIMIT] for i in range(0, len(ids), SCOPE_FILTER_LIMIT)]
-        filters = [store.content_filter(scope, exclude) for scope in scopes]
+        filters = [store.content_filter(scope, excluded_ids) for scope in scopes]
         options = {} if threshold is None else {"score_threshold": threshold}
         best: dict[str, tuple[float, dict]] = {}
         client = store.open_client(state_path)

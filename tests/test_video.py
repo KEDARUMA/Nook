@@ -64,7 +64,7 @@ class VideoEndTests(unittest.TestCase):
         self.real_write_once = self.video._write_frames_once
         self.enterContext(patch.object(
             self.video, "_detect_scenes",
-            side_effect=lambda path: (self.detected, self.source.duration.get_seconds(), 30.0),
+            side_effect=lambda path, **_options: (self.detected, self.source.duration.get_seconds(), 30.0),
         ))
         self.batch = self.enterContext(patch.object(self.video, "_write_frames_once", return_value={}))
 
@@ -101,6 +101,16 @@ class VideoEndTests(unittest.TestCase):
             self.assertTrue(all(path.is_file() for path in paths))
         self.assertTrue(all(not path.exists() for path in paths))
         self.assertFalse(any(command[0] == "ffprobe" for command in self.calls))
+
+    def test_midpoint_only_extracts_one_frame_from_each_scene(self):
+        """長いシーンも末尾の短いシーンも、中央の1枚だけを切り出す。"""
+        self.scenes((0, 60), (60, 60.08))
+        self.source.duration = _timecode(60.08)
+        self.extraction(60.08)
+        with self.video.extract_video_frames(Path("normal.mp4"), midpoint_only=True) as frames:
+            self.assertEqual([(frame.time, frame.scene_start, frame.scene_end) for frame in frames],
+                             [(30.0, 0.0, 60.0), (60.04, 60.0, 60.08)])
+        self.assertEqual(self.batch.call_args.args[1], [30.0, 60.04])
 
     def test_metadata_overrun_uses_last_real_frame(self):
         """実際の障害と同じ末尾時刻の差を補正し、実際の抽出位置を記録する。"""
@@ -290,9 +300,14 @@ class VideoEndTests(unittest.TestCase):
         )
         with patch.object(self.video, "_probe_video", return_value=(30.0, 3.0)), patch.object(
             self.video.subprocess, "Popen", return_value=process
-        ), patch.object(self.video, "ContentDetector", FakeDetector):
-            scenes, duration, fps = self.real_detect(Path("v.mp4"))
+        ) as popen, patch.object(self.video, "ContentDetector", FakeDetector), patch.object(
+            self.video, "video_decode_settings", return_value={"effective": 12}
+        ):
+            scenes, duration, fps = self.real_detect(Path("v.mp4"), for_index=True)
         self.assertEqual((scenes, duration, fps), ([(0.0, 1.5), (1.5, 3.0)], 3.0, 30.0))
+        command = popen.call_args.args[0]
+        self.assertEqual(command[command.index("-threads") + 1], "12")
+        self.assertEqual(command[command.index("-filter_threads") + 1], "1")
 
     @unittest.skipUnless(importlib.util.find_spec("numpy"), "numpyがない環境ではWSLで確認する")
     def test_scene_detection_does_not_hang_on_error_output(self):

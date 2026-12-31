@@ -14,6 +14,8 @@ ENV_PATH = Path(os.environ.get("NOOK_CONFIG_FILE") or os.environ.get("NOOK_ENV_F
                 or (JSON_PATH if JSON_PATH.exists() or not LEGACY_PATH.exists() else LEGACY_PATH))
 # 定数: 複数の値の区切り文字（パスに空白を含められるよう | を使う）。
 LIST_SEPARATOR = "|"
+# 定数: 動画登録時に使うFFmpegのCPU復号スレッド数。
+VIDEO_DECODE_KEY = "VIDEO_DECODE_THREADS"
 
 
 def load_env(env_path: Path = ENV_PATH) -> dict:
@@ -37,6 +39,24 @@ def load_env(env_path: Path = ENV_PATH) -> dict:
             value = value[1:-1]
         values[key.strip()] = value
     return values
+
+
+def video_decode_limit() -> int:
+    """Nookのプロセスが使える論理CPU数を返す。"""
+    if hasattr(os, "sched_getaffinity"):
+        return len(os.sched_getaffinity(0))
+    return os.cpu_count() or 1
+
+
+def video_decode_settings(config_path: Path | None = None) -> dict:
+    """保存値と現在のCPU数から、画面とFFmpegで使う値を求める。"""
+    config_path = config_path or Path(os.environ.get("NOOK_CONFIG_FILE") or ENV_PATH)
+    limit = video_decode_limit()
+    saved = load_env(config_path).get(VIDEO_DECODE_KEY)
+    if config_path.suffix.casefold() != ".json":
+        saved = int(saved) if saved and re.fullmatch(r"[0-9]+", saved) else None
+    threads = min(saved, limit) if type(saved) is int and saved > 0 else None
+    return {"threads": threads, "limit": limit, "effective": threads or limit}
 
 
 def env_list(key: str, env_path: Path = ENV_PATH) -> list[str]:

@@ -223,7 +223,7 @@ The file manager uses EmbeddingGemma 2 for content and similarity search across 
 | Layer | Technology |
 | --- | --- |
 | Server and interface | Python 3.12 HTTP server on Ubuntu 24.04.5 in WSL 2, with an HTML, CSS, and JavaScript interface |
-| Media processing | FFmpeg decodes audio into 30-second mono segments at 16 kHz. PyAV samples video frames. |
+| Media processing | FFmpeg decodes audio into 30-second mono segments at 16 kHz. PySceneDetect identifies video scenes, and FFmpeg extracts one frame from the middle of each scene. |
 | Embeddings | EmbeddingGemma 2 via Sentence Transformers and Transformers, with PyTorch 2.11 on CUDA 12.8. The model runs in BF16, and the vectors are truncated to 256 dimensions and normalized. |
 | Search index | LanceDB (`explorer_multimodal`) stores vectors in float32 to preserve BF16 values. SQLite tracks which files have been indexed. |
 | Standalone RAG CLI | Jina models and Qdrant (`rag_multimodal`) |

@@ -1,4 +1,11 @@
 {
+  "平均 {{0}}/ファイル ｜ 残り {{1}}": "Durchschnitt {{0}}/Datei ｜ Verbleibend {{1}}",
+  "平均・残り時間を計測中…": "Durchschnitt und Restzeit werden berechnet…",
+  "動画のシーン検出": "Szenenerkennung für Videos",
+  "CPU復号スレッド数": "CPU-Decodierthreads",
+  "CPU復号スレッド数（1〜{{0}}、空欄で自動）": "CPU-Decodierthreads (1–{{0}}, leer für Automatik)",
+  "設定を保存しました": "Einstellungen gespeichert",
+  "ストレージを追加しました。": "Speicher hinzugefügt.",
   ".DS_Storeは削除対象外です。再検索してください": ".DS_Store kann nicht gelöscht werden. Bitte suchen Sie erneut",
   "10分以上の動画を分割": "Teilen Sie Videos, die länger als 10 Minuten sind",
   "10秒戻す": "Gehen Sie 10 Sekunden zurück",

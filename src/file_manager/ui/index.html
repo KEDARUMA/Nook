@@ -446,7 +446,7 @@
       <form method="dialog">
         <div class="info-head">
           <h2>設定</h2>
-          <button value="close" type="submit" class="info-close" aria-label="閉じる" title="閉じる"><svg class="overlay-icon" data-icon="close" aria-hidden="true"></svg></button>
+          <button value="close" type="submit" formnovalidate class="info-close" aria-label="閉じる" title="閉じる"><svg class="overlay-icon" data-icon="close" aria-hidden="true"></svg></button>
         </div>
         <fieldset class="settings-group">
           <legend>表示言語</legend>
@@ -467,6 +467,13 @@
           <label class="settings-choice">
             しきい値（0〜1）
             <input id="similarity-threshold" name="similarity-threshold" class="settings-number" type="number" inputmode="decimal" min="0" max="1" step="any" required />
+          </label>
+        </fieldset>
+        <fieldset id="video-decode-settings" class="settings-group" hidden>
+          <legend>動画のシーン検出</legend>
+          <label class="settings-choice">
+            <span id="video-decode-label">CPU復号スレッド数</span>
+            <input id="video-decode-threads" class="settings-number" type="number" inputmode="numeric" min="1" step="1" disabled />
           </label>
         </fieldset>
         <fieldset id="storage-settings" class="settings-group" hidden>

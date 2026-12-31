@@ -1647,14 +1647,14 @@ async function refreshAfterFileOperation(grouping, succeeded, status) {
 }
 
 // 関数: ソートや表示に使う共有フォルダー名を初回だけ読む。
-async function loadRootNames() {
+async function loadRootNames(background = false) {
   if (state.rootNames.length) return;
-  const roots = await callApi("/api/roots");
+  const roots = await callApi("/api/roots", undefined, { background });
   state.rootNames = roots.names;
 }
 
 // 関数: 現在の表示（階層または★一覧）を読み込んで描画する。
-async function loadView({ background = false } = {}) {
+async function loadView({ background = false, folderData = null } = {}) {
   contentSearchRequest?.abort();
   const version = ++viewLoadVersion;
   const hash = location.hash;
@@ -1678,7 +1678,7 @@ async function loadView({ background = false } = {}) {
   const read = (url) => callApi(url, undefined, { background });
   let shared = null;
   try {
-    await loadRootNames();
+    await loadRootNames(background);
     let data;
     if (sharedSearchId !== null) {
       shared = await read(`/api/search/shared-results?${new URLSearchParams({ id: sharedSearchId })}`);
@@ -1698,7 +1698,7 @@ async function loadView({ background = false } = {}) {
       const params = new URLSearchParams({ q: search.q, scope: search.scope });
       data = { ...(await read(`/api/search/name?${params}`)), path };
     } else if (mode === "similar") data = { entries: [], path };
-    else data = await read(`/api/list?path=${encodeURIComponent(path)}`);
+    else data = folderData?.path === path ? folderData : await read(`/api/list?path=${encodeURIComponent(path)}`);
     if (!isCurrent()) return;
     const changedView = mode !== state.mode || path !== state.path;
     if (changedView) {
@@ -3615,6 +3615,8 @@ elements.backButton.addEventListener("click", () => {
 
 // 定数: 同期の状態を問い合わせる間隔（ミリ秒）。
 const SYNC_POLL_INTERVAL = 1500;
+// 定数: 同期の状態を取得できなかったときの再確認間隔（ミリ秒）。
+const SYNC_RETRY_INTERVAL = 5000;
 // 状態: 同期の完了待ちタイマー。
 let syncPollTimer = null;
 
@@ -3630,12 +3632,88 @@ function setSyncRunning(running, progress = null) {
   elements.syncButton.textContent = running ? (progress?.stage === "rag" ? nookText("同期後のRAG登録中…") : nookText("同期中…")) : nookText("同期");
   syncRunning = running;
   syncProgress = progress;
+  updateLegacyRagProgress();
+  sampleLegacyRagTiming(running ? progress : null);
   updateBackgroundSpinner();
 }
 
 // 状態: 台帳更新からRAG登録までの同期の進捗。
 let syncRunning = false;
 let syncProgress = null;
+// 状態: 改修前から実行中のワーカーに限り、サーバーの集計結果を一度読む。
+let legacyRagProgress = null;
+// 状態: 旧ワーカーでは画面を開いてからの処理件数と時間を計測する。
+let legacyRagTiming = null;
+
+// 関数: 再起動前の旧サーバーが配信できる静的ファイルから、今回と累計の件数だけを読む。
+async function updateLegacyRagProgress() {
+  if (!syncRunning || syncProgress?.stage !== "rag" || !Number.isInteger(syncProgress.total)
+      || Number.isInteger(syncProgress.already_current)) {
+    legacyRagProgress = null;
+    return;
+  }
+  if (legacyRagProgress?.jobTotal === syncProgress.total) return;
+  const snapshot = { jobTotal: syncProgress.total, alreadyCurrent: 0 };
+  legacyRagProgress = snapshot;
+  try {
+    const response = await fetch("/vendor/file-icons/ragstat.svg", { cache: "no-store" });
+    if (!response.ok) return;
+    const payload = new DOMParser().parseFromString(await response.text(), "image/svg+xml").documentElement;
+    if (legacyRagProgress !== snapshot || Number(payload.getAttribute("data-job-total")) !== snapshot.jobTotal) return;
+    const total = Number(payload.getAttribute("data-total"));
+    if (!Number.isSafeInteger(total) || total < snapshot.jobTotal) return;
+    snapshot.alreadyCurrent = Math.max(0, total - snapshot.jobTotal);
+    updateBackgroundSpinner();
+  } catch (error) {
+    console.warn("RAG進捗の総数を取得できませんでした", error);
+  }
+}
+
+// 関数: 旧ワーカーの完了件数が増えた時点で実測時間を記録する。
+function sampleLegacyRagTiming(progress) {
+  if (progress?.stage !== "rag" || Number.isFinite(progress.elapsed_seconds)
+      || !Number.isInteger(progress.done) || !Number.isInteger(progress.total)) {
+    legacyRagTiming = null;
+    return;
+  }
+  const now = performance.now();
+  if (legacyRagTiming?.total !== progress.total || progress.done < legacyRagTiming.done) {
+    legacyRagTiming = { total: progress.total, initialDone: progress.done, start: now, done: progress.done, elapsed: 0 };
+  } else if (progress.done > legacyRagTiming.done) {
+    legacyRagTiming.done = progress.done;
+    legacyRagTiming.elapsed = (now - legacyRagTiming.start) / 1000;
+  }
+}
+
+// 関数: 平均は秒まで、残り時間は1分以上なら分まで表示する。
+function formatRagDuration(seconds, showSeconds) {
+  const units = [["day", 86400], ["hour", 3600], ["minute", 60], ["second", 1]];
+  let remaining = Math.round(seconds);
+  const parts = [];
+  for (const [unit, length] of units) {
+    if (unit === "second" && !showSeconds && parts.length) break;
+    const count = Math.floor(remaining / length);
+    if (count > 0 || (unit === "second" && !parts.length)) {
+      parts.push(new Intl.NumberFormat(nookLanguage, { style: "unit", unit, unitDisplay: "short" }).format(count));
+    }
+    remaining %= length;
+  }
+  return nookLanguage === "ja" ? parts.join("").replace(/\s+/g, "") : parts.join(" ");
+}
+
+// 関数: 持ち越し分を除いて1ファイルあたりの時間と残り時間を見積もる。
+function ragTimingLabel(progress) {
+  const sample = legacyRagTiming;
+  const processed = Number.isFinite(progress.elapsed_seconds)
+    ? progress.done - progress.already_current
+    : (sample ? sample.done - sample.initialDone : 0);
+  const elapsed = progress.elapsed_seconds ?? sample?.elapsed;
+  if (!(processed > 0) || !(elapsed > 0)) return nookText("平均・残り時間を計測中…");
+  const average = elapsed / processed;
+  const remaining = Math.max(0, progress.total - progress.done);
+  return nookText`平均 ${formatRagDuration(average, true)}/ファイル ｜ 残り ${formatRagDuration(average * remaining, false)}`;
+}
+
 // 状態: 一括修復・一括分割の実行中か。
 let repairRunning = false;
 let splitRunning = false;
@@ -3655,7 +3733,11 @@ function syncProgressLabel(progress) {
   };
   const stage = stages[progress?.stage];
   const scope = progress?.folder ? `・${progress.folder}` : "";
-  return progressLabel(stage ? nookText`同期中${scope}・${stage}` : nookText("同期中"), progress, nookText("件"));
+  const carried = legacyRagProgress?.alreadyCurrent ?? 0;
+  const counts = carried && progress?.stage === "rag"
+    ? { done: progress.done + carried, total: progress.total + carried }
+    : progress;
+  return progressLabel(stage ? nookText`同期中${scope}・${stage}` : nookText("同期中"), counts, nookText("件"));
 }
 
 // 関数: スピナーの進捗表示と読み上げを同じ文言に揃える。
@@ -3692,7 +3774,10 @@ function updateBackgroundSpinner() {
     .filter(Boolean)
     .join(" ／ ");
   spinnerElement.parentElement.hidden = !label;
-  setSpinnerLabel(spinnerElement, label);
+  const isRag = syncRunning && syncProgress?.stage === "rag";
+  const summary = isRag ? `${label}\n${ragTimingLabel(syncProgress)}` : label;
+  const currentPath = isRag ? syncProgress.current : "";
+  setSpinnerLabel(spinnerElement, currentPath ? `${summary}\n${currentPath}` : summary);
 }
 
 // 関数: 同期の結果を✖で閉じるまで残る表示で出す（ほかの表示はこの下に出る）。
@@ -3750,37 +3835,41 @@ function showSyncResult(data) {
 // 関数: 同期の状態を取得する（待ち中の問い合わせは画面を操作中表示にしない）。
 async function fetchSyncState(method = "GET") {
   const response = await fetch("/api/sync", { method });
-  let data = {};
-  try {
-    data = await response.json();
-  } catch {
-    data = {};
+  const data = await response.json();
+  if (method === "POST" && !response.ok && typeof data?.error === "string" && data.error) {
+    return data;
   }
-  if (!response.ok) throw new Error(nookMessage(data.error) || nookText`通信エラー (${response.status})`);
+  if (!response.ok || typeof data?.running !== "boolean") {
+    throw new Error(nookText`通信エラー (${response.status})`);
+  }
   return data;
 }
 
-// 関数: 同期の完了を待ち、終わったら結果を出して今の一覧を読み直す。
-function waitSync() {
+// 関数: 確認できた同期の完了を表示し、通信が切れたときは状態確認だけを続ける。
+function waitSync(showCompletion = true, delay = SYNC_POLL_INTERVAL) {
   clearTimeout(syncPollTimer);
-  syncPollTimer = setTimeout(async () => {
+  const timer = setTimeout(async () => {
     let data;
     try {
       data = await fetchSyncState();
-    } catch (error) {
-      setSyncRunning(false);
-      showSyncToast(nookText`同期に失敗しました: ${nookMessage(error.message)}`, true);
+    } catch {
+      if (syncPollTimer === timer) waitSync(showCompletion, SYNC_RETRY_INTERVAL);
       return;
     }
+    if (syncPollTimer !== timer) return;
     if (data.running) {
       setSyncRunning(true, data.progress);
       waitSync();
       return;
     }
+    syncPollTimer = null;
     setSyncRunning(false);
-    showSyncResult(data);
-    loadView();
-  }, SYNC_POLL_INTERVAL);
+    if (showCompletion && (data.result || data.error)) {
+      showSyncResult(data);
+      loadView();
+    }
+  }, delay);
+  syncPollTimer = timer;
 }
 
 // ===== Eventトリマー =====
@@ -4463,6 +4552,49 @@ elements.settingsButton.addEventListener("click", () => {
   elements.settingsDialog.querySelector('input[name="thumb-names"]').checked = loadThumbNames();
   elements.settingsDialog.querySelector("#similarity-threshold").value = String(loadSimilarityThreshold());
   showDialog(elements.settingsDialog);
+  if (!videoDecodeSettings.hidden) void updateVideoDecodeSettings();
+});
+
+// 定数: Nookが動くPCで変更できるCPU復号の設定欄。
+const localSettings = ["localhost", "127.0.0.1", "[::1]"].includes(location.hostname);
+const videoDecodeSettings = document.getElementById("video-decode-settings");
+const videoDecodeInput = document.getElementById("video-decode-threads");
+const videoDecodeLabel = document.getElementById("video-decode-label");
+videoDecodeSettings.hidden = !localSettings;
+let videoDecodeLoading = false;
+
+// 関数: CPU数と保存値を読み込み、変更時は次に処理する動画用に保存する。
+async function updateVideoDecodeSettings(body) {
+  if (videoDecodeLoading) return;
+  videoDecodeLoading = true;
+  videoDecodeInput.disabled = true;
+  try {
+    const { threads, limit } = await callApi("/api/settings/video-decode", body, { background: true });
+    videoDecodeLabel.textContent = nookText`CPU復号スレッド数（1〜${limit}、空欄で自動）`;
+    videoDecodeInput.max = String(limit);
+    videoDecodeInput.placeholder = String(limit);
+    videoDecodeInput.defaultValue = threads === null ? "" : String(threads);
+    videoDecodeInput.value = videoDecodeInput.defaultValue;
+    videoDecodeInput.disabled = false;
+    if (body) showStatus(nookText("設定を保存しました"));
+  } catch (error) {
+    if (body) {
+      videoDecodeInput.value = videoDecodeInput.defaultValue;
+      videoDecodeInput.disabled = false;
+    }
+    showStatus(error.message, true);
+  } finally {
+    videoDecodeLoading = false;
+  }
+}
+
+// イベント: 有効な整数または自動設定を保存する。
+videoDecodeInput.addEventListener("change", () => {
+  if (!videoDecodeInput.reportValidity()) {
+    videoDecodeInput.value = videoDecodeInput.defaultValue;
+    return;
+  }
+  void updateVideoDecodeSettings({ threads: videoDecodeInput.value === "" ? null : videoDecodeInput.valueAsNumber });
 });
 
 // 定数: サーバーPCでだけ表示するストレージの登録フォーム。
@@ -4470,7 +4602,7 @@ const storageDialog = document.getElementById("storage-dialog");
 const storageForm = document.getElementById("storage-form");
 const storageStatus = document.getElementById("storage-status");
 const storageList = document.getElementById("storage-connections");
-document.getElementById("storage-settings").hidden = !["localhost", "127.0.0.1", "[::1]"].includes(location.hostname);
+document.getElementById("storage-settings").hidden = !localSettings;
 
 // 関数: 接続方式に必要な入力欄だけを表示する。
 function renderStorageFields() {
@@ -4521,7 +4653,7 @@ storageForm.addEventListener("submit", async (event) => {
     renderStorageFields();
     renderTree();
     await loadStorageConnections();
-    storageStatus.textContent = nookText("ストレージを追加しました。同期すると一覧と検索に反映されます。");
+    storageStatus.textContent = nookText("ストレージを追加しました。");
   } catch (error) {
     storageStatus.textContent = nookMessage(error.message);
   } finally {
@@ -4836,6 +4968,8 @@ document.getElementById("shared-url-copy").addEventListener("click", async () =>
 // イベント: 同期を選ぶと、サーバーで台帳の同期を始めて完了を待つ。
 elements.syncButton.addEventListener("click", async () => {
   setToolMenuOpen(false);
+  clearTimeout(syncPollTimer);
+  syncPollTimer = null;
   setSyncRunning(true);
   // 前回の同期の結果は消す。
   elements.syncToast.hidden = true;
@@ -4849,23 +4983,14 @@ elements.syncButton.addEventListener("click", async () => {
       setSyncRunning(false);
       showSyncResult(data);
     }
-  } catch (error) {
-    setSyncRunning(false);
-    showSyncToast(nookText`同期に失敗しました: ${nookMessage(error.message)}`, true);
+  } catch {
+    // 開始の応答が届かなくても、開始リクエストは再送せず状態だけを確認する。
+    waitSync(false, SYNC_RETRY_INTERVAL);
   }
 });
 
 // 初期化: 開いた時点で同期中なら、実行中表示にして完了を待つ。
-fetchSyncState()
-  .then((data) => {
-    if (data.running) {
-      setSyncRunning(true, data.progress);
-      waitSync();
-    }
-  })
-  .catch(() => {
-    // 同期の状態が取れなくても一覧の表示は続ける
-  });
+waitSync(false, 0);
 
 // ===== 表示タイプ（リスト・3×3グリッド） =====
 
@@ -6209,7 +6334,7 @@ window.addEventListener("pagehide", saveLastView);
 
 // 関数: URLに場所（#）もビュワーの指定も無く開いたとき、最後に開いていた表示とスクロール位置を戻す。
 // 保存したフォルダーが読めない（削除・移動された）ときは戻さず普通に開く。
-async function restoreLastView() {
+async function restoreLastView(background) {
   let saved = null;
   try {
     saved = JSON.parse(readSetting(LAST_VIEW_KEY) || "null");
@@ -6219,16 +6344,21 @@ async function restoreLastView() {
   if (!saved || typeof saved.hash !== "string" || !saved.hash.startsWith("#")) return false;
   const query = location.search;
   history.replaceState(history.state, "", `${location.pathname}${query}${saved.hash}`);
+  const hash = location.hash;
   const { mode, path } = parseHash();
+  let folderData = null;
   if (mode === "folder") {
     try {
-      await callApi(`/api/list?path=${encodeURIComponent(path)}`);
+      folderData = await callApi(`/api/list?path=${encodeURIComponent(path)}`, undefined, { background });
     } catch {
+      if (location.hash !== hash) return true;
       history.replaceState(history.state, "", `${location.pathname}${query}`);
       return false;
     }
   }
-  await loadView();
+  if (location.hash !== hash) return true;
+  await loadView({ background, folderData });
+  if (location.hash !== hash) return true;
   const rows = Number(saved.rows) || 0;
   if (rows > state.renderLimit) appendRows(rows - state.renderLimit);
   window.scrollTo(0, Number(saved.y) || 0);
@@ -6238,7 +6368,9 @@ async function restoreLastView() {
 // 初期化: ビュワー指定があればそれを開き、無ければ最後の表示を戻すか普通に開く。
 (async () => {
   if (!openComicFromQuery()) {
-    if (location.hash || !(await restoreLastView())) await loadView();
+    // iPhoneでは起動時の読込で背景を止めるモーダルを開かない。
+    const background = homePlatform === "iphone";
+    if (location.hash || !(await restoreLastView(background))) await loadView({ background });
   }
   lastViewReady = true;
   saveLastView();

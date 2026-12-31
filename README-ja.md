@@ -246,7 +246,7 @@ Eventトリマーは見本ファイル、対象フォルダー、検索しきい
 | 項目 | 使用技術 |
 | --- | --- |
 | サーバー・画面 | WSL 2のUbuntu 24.04.5でPython 3.12のHTTPサーバーを実行。画面はHTML、CSS、JavaScript |
-| メディア処理 | FFmpegで音声を16 kHzのモノラルに変換して30秒単位で処理。動画のフレーム抽出にはPyAVを使用 |
+| メディア処理 | FFmpegで音声を16 kHzのモノラルに変換して30秒単位で処理。動画はPySceneDetectで場面の切り替わりを検出し、各場面の中央からFFmpegで1枚ずつ抽出 |
 | 埋め込み | Sentence TransformersとTransformersでEmbeddingGemma 2を実行。PyTorch 2.11とCUDA 12.8でBF16を使用し、ベクトルを256次元に切り詰めて正規化 |
 | 検索インデックス | LanceDB（`explorer_multimodal`）にBF16の値を保てるfloat32形式でベクトルを保存。ファイルごとの登録状態はSQLiteで管理 |
 | 単体RAG CLI | JinaのモデルとQdrant（`rag_multimodal`） |

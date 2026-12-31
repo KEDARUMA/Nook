@@ -126,16 +126,16 @@ class Connections:
         self.code = self._admin_code()
         atexit.register(self.close)
 
-    # 関数: .envの接続設定行を探し、同じ設定が複数ある場合は更新を止める。
-    def _env_settings(self, text):
+    # 関数: .envの設定行を探し、同じ設定が複数ある場合は更新を止める。
+    def _env_settings(self, text, setting_key=STORAGE_KEY):
         positions = []
         lines = text.splitlines(keepends=True)
         for index, line in enumerate(lines):
             key, equal, value = line.lstrip("\ufeff \t").partition("=")
-            if equal and key.strip() == STORAGE_KEY:
+            if equal and key.strip() == setting_key:
                 positions.append((index, value.strip()))
         if len(positions) > 1:
-            raise ValueError(f".env に {STORAGE_KEY} が複数あります")
+            raise ValueError(f".env に {setting_key} が複数あります")
         return lines, positions[0] if positions else (None, None)
 
     # 関数: JSON設定では接続先を配列として読み込む。
@@ -282,11 +282,10 @@ class Connections:
                 except (OSError, ValueError):
                     LOGGER.warning("S3に再接続できません: %s", item["label"])
 
-    # 関数: 旧形式の接続設定行だけを置き換える。
-    def _legacy_text(self, records, original, lines, index):
+    # 関数: 旧形式の指定された設定行だけを置き換える。
+    def _legacy_text(self, setting, original, lines, index):
         text = original.decode("utf-8")
         newline = "\r\n" if "\r\n" in text else "\n"
-        setting = f"{STORAGE_KEY}=" + json.dumps(records, ensure_ascii=False, separators=(",", ":"))
         if index is None:
             return text + (newline if text and not text.endswith(("\n", "\r")) else "") + setting + newline
         old = lines[index]
@@ -301,7 +300,33 @@ class Connections:
             document[STORAGE_KEY] = records
             updated = json.dumps(document, ensure_ascii=False, indent=2) + "\n"
         else:
-            updated = self._legacy_text(records, original, *document)
+            setting = f"{STORAGE_KEY}=" + json.dumps(records, ensure_ascii=False, separators=(",", ":"))
+            updated = self._legacy_text(setting, original, *document)
+        self._replace_config(updated, original)
+
+    # 関数: CPU復号の指定値を保存し、空欄では自動設定に戻す。
+    def save_video_decode_threads(self, threads):
+        limit = env_file.video_decode_limit()
+        if threads is not None and (type(threads) is not int or not 1 <= threads <= limit):
+            raise ValueError(f"スレッド数は1〜{limit}の整数で指定してください")
+        key = env_file.VIDEO_DECODE_KEY
+        with self.lock:
+            original = self.config_path.read_bytes() if self.config_path.exists() else b""
+            _, document = self._storage_setting(original)
+            if isinstance(document, dict):
+                if threads is None:
+                    document.pop(key, None)
+                else:
+                    document[key] = threads
+                updated = json.dumps(document, ensure_ascii=False, indent=2) + "\n"
+            else:
+                lines, (index, _) = self._env_settings(original.decode("utf-8"), key)
+                updated = self._legacy_text(f"{key}={threads or ''}", original, lines, index)
+            self._replace_config(updated, original)
+            return env_file.video_decode_settings(self.config_path)
+
+    # 関数: 書き込み中に別の変更があれば上書きしない。
+    def _replace_config(self, updated, original):
         descriptor, path = tempfile.mkstemp(prefix=".nook-config-", dir=self.config_path.parent)
         try:
             with os.fdopen(descriptor, "wb") as output:

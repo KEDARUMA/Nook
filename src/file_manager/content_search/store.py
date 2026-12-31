@@ -32,13 +32,13 @@ def _literal(value: str) -> str:
     return "'" + value.replace("'", "''") + "'"
 
 
-def content_filter(content_ids: list[str] | None, exclude: str | None = None) -> str | None:
+def content_filter(content_ids: list[str] | None, exclude: tuple[str, ...] = ()) -> str | None:
     """内容IDの許可リストと除外をLanceDBの事前絞り込み条件にする。"""
     clauses = []
     if content_ids is not None:
         clauses.append("content_id IN (" + ",".join(map(_literal, content_ids)) + ")" if content_ids else "FALSE")
-    if exclude is not None:
-        clauses.append("content_id <> " + _literal(exclude))
+    if exclude:
+        clauses.append("content_id NOT IN (" + ",".join(map(_literal, exclude)) + ")")
     return " AND ".join(clauses) or None
 
 

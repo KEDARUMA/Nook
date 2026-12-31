@@ -1263,6 +1263,11 @@ def _zip_member_name(info: zipfile.ZipInfo) -> str:
         return info.filename
 
 
+def _zip_page_order(info: zipfile.ZipInfo):
+    """ZIP内の画像をファイル名の自然順に並べるキーを返す。"""
+    return natural_key(_zip_member_name(info))
+
+
 def _extract_comic(source: Path, output: Path) -> list[str]:
     """書庫の画像を名前の自然順に連番（0000.jpgなど）で展開し、ページ一覧を書いて返す。"""
     output.mkdir(parents=True)
@@ -1274,7 +1279,7 @@ def _extract_comic(source: Path, output: Path) -> list[str]:
                     info for info in archive.infolist()
                     if not info.is_dir() and _is_image_name(info.filename)
                 ),
-                key=lambda info: natural_key(_zip_member_name(info)),
+                key=_zip_page_order,
             )
             if any(info.flag_bits & 0x1 for info in members):
                 raise ExplorerError("パスワード付きの書庫です", 404)
@@ -5739,6 +5744,9 @@ class ExplorerRequestHandler(BaseHTTPRequestHandler):
             names = self.storage.names() if self.storage else [root.name or str(root) for root in self.roots]
             self._send_json(200, {"names": names})
             return
+        if url.path == "/api/settings/video-decode":
+            self._video_decode_settings()
+            return
         if url.path == "/api/storage/connections":
             if not self.storage or not self._local_storage_request():
                 self._send_json(403, {"error": "ストレージ設定はNookの動作するPCで開いてください"})
@@ -5914,6 +5922,9 @@ class ExplorerRequestHandler(BaseHTTPRequestHandler):
 
     def do_POST(self) -> None:
         """削除・コピー・移動・リネーム・台帳の同期を実行する。"""
+        if self.path == "/api/settings/video-decode":
+            self._video_decode_settings(save=True)
+            return
         if self.path == "/api/storage/connections":
             self._add_storage_connection()
             return
@@ -6139,6 +6150,27 @@ class ExplorerRequestHandler(BaseHTTPRequestHandler):
         port = self.server.server_port
         host = self.headers.get("Host", "").lower()
         return host in {f"localhost:{port}", f"127.0.0.1:{port}", f"[::1]:{port}"}
+
+    def _video_decode_settings(self, *, save: bool = False) -> None:
+        """動画登録時に使う復号スレッド数を取得・保存する。"""
+        try:
+            if (not self.storage or not self._local_storage_request()
+                    or (save and self.headers.get("Origin") != f"http://{self.headers.get('Host')}")):
+                raise ExplorerError("設定はNookの動作するPCで開いてください", 403)
+            if save:
+                if self.headers.get_content_type() != "application/json":
+                    raise ExplorerError("操作をJSONで指定してください", 415)
+                body = self._read_json()
+                if "threads" not in body:
+                    raise ExplorerError("スレッド数を指定してください", 400)
+                settings = self.storage.save_video_decode_threads(body["threads"])
+            else:
+                settings = env_file.video_decode_settings(self.storage.config_path)
+            self._send_json(200, settings)
+        except ExplorerError as error:
+            self._send_json(error.status, {"error": str(error)})
+        except (OSError, ValueError) as error:
+            self._send_json(400 if save else 500, {"error": _message(error)})
 
     def _add_storage_connection(self) -> None:
         """認証済みの追加要求を処理し、既存ルートの順序を維持する。"""
@@ -6678,6 +6710,8 @@ def main() -> int:
         "--rag-state", type=Path, default=DEFAULT_RAG_STATE_PATH, help="ファイルマネージャーRAGの登録状態DB"
     )
     arguments = parser.parse_args()
+    # 登録ワーカーも、サーバーに指定された同じストレージ設定を使う。
+    os.environ["NOOK_CONFIG_FILE"] = str(arguments.roots.resolve())
 
     LOCAL_THUMB_CACHE = local_thumb_cache(arguments.roots, arguments.ledger)
     initial_roots = load_roots(arguments.roots)

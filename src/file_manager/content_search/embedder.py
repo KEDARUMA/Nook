@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import json
 import threading
+from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 from typing import Sequence
 
@@ -13,9 +14,10 @@ from .media import AUDIO_RATE
 VECTOR_SIZE = 256
 MODEL_PINS_PATH = Path(__file__).resolve().parents[3] / "model-cache.json"
 
-# 状態: 読み込み済みのモデルと、読み込み・計算を1本に絞るロック。
+# 状態: 読み込み済みのモデルと、読み込み・前処理・GPU計算を直列化するロック。
 _MODEL = None
 _LOAD_LOCK = threading.Lock()
+_PREPROCESS_LOCK = threading.Lock()
 _ENCODE_LOCK = threading.Lock()
 
 
@@ -35,10 +37,10 @@ class LockedEmbedder:
         with _ENCODE_LOCK:
             return self._model.embed_texts(texts, prompt_name="SearchQuery")
 
-    def embed_media(self, kind: str, data):
-        """動画区間または音声区間を埋め込む。"""
+    def embed_audio(self, data):
+        """音声区間を埋め込む。"""
         with _ENCODE_LOCK:
-            return self._model.embed_media(kind, data)
+            return self._model.embed_audio(data)
 
     def embed_images(self, paths: Sequence[Path]):
         """画像をベクトルにする。枚数が多い（漫画・動画）ときは小分けにロックし、検索を長く待たせない。"""
@@ -52,6 +54,25 @@ class LockedEmbedder:
         for start in range(0, len(paths), LOCK_BATCH):
             with _ENCODE_LOCK:
                 parts.append(self._model.embed_images(paths[start : start + LOCK_BATCH]))
+        return np.concatenate(parts, axis=0)
+
+    def embed_zip_images(self, paths: Sequence[Path]):
+        """ZIP登録ではGPUで今の4枚を処理する間に、次の4枚だけ前処理する。"""
+        if len(paths) <= LOCK_BATCH:
+            return self.embed_images(paths)
+
+        import numpy as np
+
+        batches = iter(paths[start : start + LOCK_BATCH] for start in range(0, len(paths), LOCK_BATCH))
+        parts = []
+        with ThreadPoolExecutor(max_workers=1, thread_name_prefix="zip-image-preprocess") as pool:
+            pending = pool.submit(self._model.prepare_images, next(batches))
+            while pending is not None:
+                prepared = pending.result()
+                following = next(batches, None)
+                pending = pool.submit(self._model.prepare_images, following) if following is not None else None
+                with _ENCODE_LOCK:
+                    parts.append(self._model.embed_prepared_images(prepared))
         return np.concatenate(parts, axis=0)
 
 
@@ -78,10 +99,11 @@ class GemmaEmbedder:
 
     def _encode(self, values, **options):
         """埋め込みを256次元に切り詰めて正規化し、BF16の値をFP32で渡す。"""
-        return self.model.encode(
-            values, batch_size=LOCK_BATCH, truncate_dim=VECTOR_SIZE, normalize_embeddings=True,
-            convert_to_tensor=True, show_progress_bar=False, **options,
-        ).float().cpu().numpy()
+        with _PREPROCESS_LOCK:
+            return self.model.encode(
+                values, batch_size=LOCK_BATCH, truncate_dim=VECTOR_SIZE, normalize_embeddings=True,
+                convert_to_tensor=True, show_progress_bar=False, **options,
+            ).float().cpu().numpy()
 
     def embed_texts(self, texts, *, prompt_name="Document"):
         """文書または検索文を埋め込む。"""
@@ -91,10 +113,34 @@ class GemmaEmbedder:
         """画像をファイルパスから埋め込む。"""
         return self._encode([{"image": str(path)} for path in paths])
 
-    def embed_media(self, kind, data):
-        """デコード済みの区間をモダリティに合わせて埋め込む。"""
-        if kind == "video":
-            return self._encode({"video": data}, processing_kwargs={"video": {"do_sample_frames": False}})
+    def prepare_images(self, paths: Sequence[Path]):
+        """固定版SentenceTransformerのencodeと同じ並び・プロンプトでCPU前処理する。"""
+        import numpy as np
+        import torch
+
+        inputs = [{"image": str(path)} for path in paths]
+        order = np.argsort([-self.model._input_length(item) for item in inputs])
+        if self.model._can_flatten_inputs():
+            order = self.model._interleave_sorted_indices(order)
+        prompt = self.model._resolve_prompt(None, None)
+        with _PREPROCESS_LOCK, torch.inference_mode():
+            features = self.model.preprocess([inputs[index] for index in order], prompt=prompt)
+        return features, np.argsort(order)
+
+    def embed_prepared_images(self, prepared):
+        """前処理済み画像をencodeと同じ手順で推論し、元のページ順に戻す。"""
+        import torch
+        from sentence_transformers.util import batch_to_device, truncate_embeddings
+
+        features, order = prepared
+        with torch.inference_mode():
+            self.model.eval()
+            output = self.model(batch_to_device(features, self.model.device))["sentence_embedding"]
+            vectors = torch.nn.functional.normalize(truncate_embeddings(output, VECTOR_SIZE), p=2, dim=1)
+            return vectors.float().cpu().numpy()[order]
+
+    def embed_audio(self, data):
+        """デコード済みの音声区間を埋め込む。"""
         return self._encode({"audio": {"array": data, "sampling_rate": AUDIO_RATE}})
 
 

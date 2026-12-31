@@ -17,6 +17,7 @@ from scenedetect import FrameTimecode
 from scenedetect.detectors import ContentDetector
 
 from .config import TEMP_ROOT, VIDEO_SAMPLE_INTERVAL, VIDEO_SCENE_THRESHOLD
+from .env_file import video_decode_settings
 
 # 定数: 抽出位置の補正を記録するログ。
 LOGGER = logging.getLogger(__name__)
@@ -148,7 +149,8 @@ def _probe_video(video_path: Path) -> tuple[float, float]:
 
 
 def _detect_scenes(
-    video_path: Path, threshold: float = VIDEO_SCENE_THRESHOLD, progress: Callable[[float], None] | None = None
+    video_path: Path, threshold: float = VIDEO_SCENE_THRESHOLD, progress: Callable[[float], None] | None = None,
+    *, for_index: bool = False,
 ) -> tuple[list[tuple[float, float]], float, float]:
     """FFmpegで縮小・間引いた映像をContentDetectorへ渡し、(場面一覧, 長さ, fps)を返す。thresholdは場面判定のしきい値。
 
@@ -160,13 +162,17 @@ def _detect_scenes(
 
     fps, duration = _probe_video(video_path)
     rate = min(DETECT_FPS, fps)
+    decode_threads = video_decode_settings()["effective"] if for_index else FFMPEG_THREADS
+    # 縮小と生フレーム出力は1スレッドに絞り、復号にCPUを使う。
+    filter_options = ["-filter_threads", "1"] if for_index else []
+    output_options = ["-threads:v", "1"] if for_index else []
     with tempfile.TemporaryFile() as error_output:
         process = subprocess.Popen(
             [
-                "ffmpeg", "-hide_banner", "-loglevel", "error", "-threads", str(FFMPEG_THREADS),
+                "ffmpeg", "-hide_banner", "-loglevel", "error", "-threads", str(decode_threads), *filter_options,
                 "-i", str(video_path), "-map", "0:v:0",
                 "-vf", f"fps={rate:.6f},scale={DETECT_WIDTH}:{DETECT_HEIGHT}",
-                "-f", "rawvideo", "-pix_fmt", "bgr24", "-",
+                *output_options, "-f", "rawvideo", "-pix_fmt", "bgr24", "-",
             ],
             stdout=subprocess.PIPE, stderr=error_output,
         )
@@ -235,7 +241,8 @@ def _write_frames_once(
         completed = subprocess.run(
             [
                 "ffmpeg", "-hide_banner", "-loglevel", "info", "-nostats", "-y",
-                "-threads", str(FFMPEG_THREADS), "-ss", f"{seek:.6f}", "-i", str(video_path),
+                "-threads", str(FFMPEG_THREADS), "-ss", f"{seek:.6f}",
+                "-t", f"{batch[-1] - seek + half + 1.0:.6f}", "-i", str(video_path),
                 "-map", "0:v:0", "-filter_script:v", str(script),
                 "-fps_mode", "passthrough", "-q:v", "2", str(pattern),
             ],
@@ -271,10 +278,16 @@ def _write_frames_once(
 
 
 @contextmanager
-def extract_video_frames(video_path: Path) -> Iterator[list[VideoFrame]]:
-    """場面ごとの代表フレームと5秒間隔フレームを一時抽出する。"""
-    scenes, duration, fps = _detect_scenes(video_path)
+def extract_video_frames(video_path: Path, *, midpoint_only: bool = False) -> Iterator[list[VideoFrame]]:
+    """場面の中央を抽出し、既定では5秒間隔のフレームも追加する。"""
+    scenes, duration, fps = _detect_scenes(video_path, for_index=midpoint_only)
     scenes = _fill_scene_gaps(scenes, duration)
+    # 中央だけを使う場合は末尾の短い場面でも、その場面内の時刻を使う。
+    samples = [
+        (start, end, time)
+        for start, end in scenes
+        for time in ([(start + end) / 2.0] if midpoint_only else _scene_samples(start, end))
+    ]
 
     frames: list[VideoFrame] = []
     last_frame_time = None
@@ -287,63 +300,60 @@ def extract_video_frames(video_path: Path) -> Iterator[list[VideoFrame]]:
         temporary_root = Path(temporary_directory)
         # 先に全候補時刻を1回のFFmpegでまとめて切り出し、足りない分だけ1枚ずつ切り出す。
         candidates = [
-            max(0.0, min(sample_time, max(0.0, duration - 0.05)))
-            for scene_start, scene_end in scenes
-            for sample_time in _scene_samples(scene_start, scene_end)
+            time if midpoint_only else max(0.0, min(time, max(0.0, duration - 0.05)))
+            for _, _, time in samples
         ]
         batch_frames = _write_frames_once(video_path, candidates, fps, temporary_root) if candidates else {}
         frame_number = 0
-        for scene_start, scene_end in scenes:
-            for sample_time in _scene_samples(scene_start, scene_end):
-                frame_path = temporary_root / f"frame_{frame_number:06d}.jpg"
-                safe_time = max(0.0, min(sample_time, max(0.0, duration - 0.05)))
-                if last_frame_time is not None:
+        for (scene_start, scene_end, _), safe_time in zip(samples, candidates, strict=True):
+            frame_path = temporary_root / f"frame_{frame_number:06d}.jpg"
+            if last_frame_time is not None:
+                if scene_start > last_frame_time + 0.001:
+                    continue
+                safe_time = min(safe_time, last_frame_time)
+            if f"{safe_time:.3f}" in seen_times:
+                continue
+            batch_frame = batch_frames.pop(f"{safe_time:.3f}", None)
+            if batch_frame is not None:
+                batch_frame.replace(frame_path)
+                completed = subprocess.CompletedProcess([], 0, "", "")
+            else:
+                completed = _write_frame(video_path, frame_path, safe_time)
+            if completed.returncode == 0 and (
+                not frame_path.is_file() or frame_path.stat().st_size == 0
+            ):
+                if last_frame_time is None:
+                    last_frame_time = _last_frame_time(video_path)
+                if safe_time > last_frame_time:
+                    LOGGER.warning(
+                        "動画末尾の抽出位置を補正します: file=%s requested=%.6f last_frame=%.6f",
+                        video_path, safe_time, last_frame_time,
+                    )
                     if scene_start > last_frame_time + 0.001:
                         continue
-                    safe_time = min(safe_time, last_frame_time)
-                if f"{safe_time:.3f}" in seen_times:
-                    continue
-                batch_frame = batch_frames.pop(f"{safe_time:.3f}", None)
-                if batch_frame is not None:
-                    batch_frame.replace(frame_path)
-                    completed = subprocess.CompletedProcess([], 0, "", "")
-                else:
+                    safe_time = last_frame_time
+                    if f"{safe_time:.3f}" in seen_times:
+                        continue
                     completed = _write_frame(video_path, frame_path, safe_time)
-                if completed.returncode == 0 and (
-                    not frame_path.is_file() or frame_path.stat().st_size == 0
-                ):
-                    if last_frame_time is None:
-                        last_frame_time = _last_frame_time(video_path)
-                    if safe_time > last_frame_time:
-                        LOGGER.warning(
-                            "動画末尾の抽出位置を補正します: file=%s requested=%.6f last_frame=%.6f",
-                            video_path, safe_time, last_frame_time,
-                        )
-                        if scene_start > last_frame_time + 0.001:
-                            continue
-                        safe_time = last_frame_time
-                        if f"{safe_time:.3f}" in seen_times:
-                            continue
-                        completed = _write_frame(video_path, frame_path, safe_time)
-                if completed.returncode != 0 or not frame_path.is_file() or frame_path.stat().st_size == 0:
-                    message = completed.stderr.strip() or "フレーム画像が出力されませんでした"
-                    # 1枚の失敗では動画全体を捨てず、その時刻だけ飛ばす。1枚も取れなければ最後の失敗を報告する。
-                    last_failure = (
-                        f"動画フレーム抽出失敗 ({video_path}, time={safe_time:.6f}, exit={completed.returncode}): {message}"
-                    )
-                    LOGGER.warning("%s（この時刻を飛ばします）", last_failure)
-                    frame_path.unlink(missing_ok=True)
-                    continue
-                seen_times.add(f"{safe_time:.3f}")
-                frames.append(
-                    VideoFrame(
-                        path=frame_path,
-                        time=safe_time,
-                        scene_start=scene_start,
-                        scene_end=scene_end,
-                    )
+            if completed.returncode != 0 or not frame_path.is_file() or frame_path.stat().st_size == 0:
+                message = completed.stderr.strip() or "フレーム画像が出力されませんでした"
+                # 1枚の失敗では動画全体を捨てず、その時刻だけ飛ばす。1枚も取れなければ最後の失敗を報告する。
+                last_failure = (
+                    f"動画フレーム抽出失敗 ({video_path}, time={safe_time:.6f}, exit={completed.returncode}): {message}"
                 )
-                frame_number += 1
+                LOGGER.warning("%s（この時刻を飛ばします）", last_failure)
+                frame_path.unlink(missing_ok=True)
+                continue
+            seen_times.add(f"{safe_time:.3f}")
+            frames.append(
+                VideoFrame(
+                    path=frame_path,
+                    time=safe_time,
+                    scene_start=scene_start,
+                    scene_end=scene_end,
+                )
+            )
+            frame_number += 1
         if not frames:
             if last_failure is not None:
                 raise RuntimeError(last_failure)

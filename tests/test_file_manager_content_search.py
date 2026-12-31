@@ -16,6 +16,7 @@ import threading
 import time
 import types
 import unittest
+import zipfile
 from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 from unittest.mock import patch
@@ -52,6 +53,8 @@ class FakeEmbedder:
 
     def embed_images(self, paths):
         return [FakeVector([0.0, 1.0]) for _ in paths]
+
+    embed_zip_images = embed_images
 
 
 class FakePoint:
@@ -144,6 +147,38 @@ class NameSearchTests(unittest.TestCase):
     def test_halfwidth_kana_maps_to_original_chars(self):
         """半角カナの濁点（2文字→1文字）でも元の文字の範囲を返す。"""
         self.assertEqual(rag_names.match_ranges("ｶﾞｲﾄﾞ.pdf", rag_names.split_terms("がいど")), [[0, 5]])
+
+
+class ZipPreprocessTests(unittest.TestCase):
+    """ZIPの次の画像バッチを推論中に準備する。"""
+
+    def test_next_batch_is_prepared_while_current_batch_is_encoded(self):
+        """CPUは1バッチだけ先読みし、ページの順序も維持する。"""
+        import numpy as np
+        from file_manager.content_search.embedder import LockedEmbedder
+
+        next_ready = threading.Event()
+        third_started = threading.Event()
+
+        def prepare(paths):
+            """バッチの開始を通知し、画像パスをテスト用の数値へ変換する。"""
+            values = [int(path.stem) for path in paths]
+            if values[0] == 4:
+                next_ready.set()
+            if values[0] == 8:
+                third_started.set()
+            return values
+
+        def encode(values):
+            """先読みの進み具合をGPUの処理中に確認する。"""
+            if values[0] == 0:
+                self.assertTrue(next_ready.wait(timeout=5))
+                self.assertFalse(third_started.is_set())
+            return np.array(values)
+
+        model = types.SimpleNamespace(prepare_images=prepare, embed_prepared_images=encode)
+        paths = [Path(f"{index}.jpg") for index in range(9)]
+        self.assertEqual(LockedEmbedder(model).embed_zip_images(paths).tolist(), list(range(9)))
 
 
 class ExplorerRagTests(unittest.TestCase):
@@ -486,6 +521,71 @@ class ExplorerRagTests(unittest.TestCase):
         self.assertEqual((result["removed"], result["purged"]), (1, 1))
         self.assertEqual(len(self.deleted), 1)
 
+    def test_zip_registration_reads_original_for_images_and_members(self):
+        """元のZIPから画像を先読み付きで処理し、内部の文書も登録する。"""
+        from rag import config
+
+        archive_path = self.share_a / "book.zip"
+        with zipfile.ZipFile(archive_path, "w") as archive:
+            archive.writestr("page.jpg", b"fixture")
+            archive.writestr("note.txt", "sample text")
+        self.update_ledger()
+        sources = []
+
+        def extract(source, output):
+            """展開で開いたZIPのパスを記録する。"""
+            sources.append(source)
+            self.assertEqual(source.read_bytes(), archive_path.read_bytes())
+            return explorer._extract_comic(source, output)
+
+        with patch.object(config, "TEMP_ROOT", self.state_path.parent), patch.object(
+            FakeEmbedder, "embed_zip_images", autospec=True, side_effect=FakeEmbedder.embed_zip_images,
+        ) as prefetch, patch.object(rag_indexer, "_has_member_files", wraps=rag_indexer._has_member_files) as scan:
+            result = rag_indexer.run_index(self.roots, self.ledger_path, self.state_path, extract)
+        self.assertEqual(result["failed"], 0)
+        self.assertEqual(sources, [archive_path])
+        scan.assert_called_once_with(archive_path)
+        prefetch.assert_called_once()
+        self.assertIn(str(archive_path), self.state_paths())
+        member_hits = [point.payload.get("member") for point in self.points.values()
+                       if point.payload["content_id"] == rag_indexer.content_id_of(archive_path)]
+        self.assertCountEqual(member_hits, [None, "note.txt"])
+
+    def test_video_registration_passes_original_path_to_ffmpeg(self):
+        """動画は元のパスから場面を検出する。"""
+        from rag import video
+
+        direct = self.share_a / "direct.mp4"
+        direct.write_bytes(b"direct-video")
+        self.update_ledger()
+        frame = video.VideoFrame(direct, 2.0, 0.0, 4.0)
+        with patch.object(video, "extract_video_frames") as extract:
+            extract.return_value.__enter__.return_value = [frame]
+            self.assertEqual(self.index()["failed"], 0)
+            extract.assert_called_once_with(direct, midpoint_only=True)
+        self.assertIn(str(direct), self.state_paths())
+
+    def test_index_replaces_old_video_vectors_without_reencoding_other_files(self):
+        """未変更の動画を新方式で登録し、古いポイントだけを掃除する。"""
+        from rag import video
+
+        clip = self.share_a / "clip.mp4"
+        clip.write_bytes(b"video")
+        self.update_ledger()
+        frame = video.VideoFrame(clip, 30.0, 0.0, 60.0)
+        with patch.object(video, "extract_video_frames") as extract:
+            extract.return_value.__enter__.return_value = [frame]
+            with patch.object(rag_indexer, "_content_prefix", return_value=""):
+                old = rag_indexer.content_id_of(clip)
+                self.assertEqual(self.index()["indexed"], 4)
+            result = self.index()
+            extract.assert_called_with(clip, midpoint_only=True)
+        self.assertEqual((result["indexed"], result["purged"], result["failed"]), (1, 1, 0))
+        self.assertEqual(self.deleted, [old])
+        video_points = [point for point in self.points.values() if point.payload["type"] == "video_frame"]
+        self.assertEqual([point.payload["time"] for point in video_points], [30.0])
+        self.assertEqual(self.index()["indexed"], 0)
+
     def test_failed_file_is_retried(self):
         """登録に失敗したファイルは登録状態に残さず、次回やり直す。"""
         (self.share_a / "empty.txt").write_text("", encoding="utf-8")
@@ -512,13 +612,14 @@ class ExplorerRagTests(unittest.TestCase):
         new_file.write_text("追加した文章", encoding="utf-8")
         removed = self.share_a / "other.txt"
         removed.unlink()
+        progress = []
 
         def start(roots, ledger_path, state_path, worker, *, include_unregistered):
             """ワーカーを同じプロセスで実行し、本番と同じ登録を検証する。"""
             self.assertTrue(include_unregistered)
             self.assertEqual(explorer.content_entries(roots, self.connection, stale, {}), [])
             return {"result": rag_indexer.run_index(
-                roots, ledger_path, state_path, None, include_unregistered=include_unregistered,
+                roots, ledger_path, state_path, None, progress.append, include_unregistered=include_unregistered,
             )}
 
         with patch.object(rag_job, "start", side_effect=start) as job_start:
@@ -527,13 +628,24 @@ class ExplorerRagTests(unittest.TestCase):
             self.assertEqual((summary["added"], summary["changed"], summary["removed"]), (1, 1, 1))
             result = summary["rag"]["result"]
             self.assertEqual((result["indexed"], result["removed"], result["failed"]), (3, 1, 0))
+            self.assertEqual(progress[0], {"done": 1, "total": 4, "current": "", "already_current": 1, "elapsed_seconds": 0})
+            self.assertEqual([entry["current"] for entry in progress if entry["current"]],
+                             sorted(map(str, (memo, new_file, missing))))
+            self.assertEqual({entry["total"] for entry in progress}, {4})
+            elapsed = [entry["elapsed_seconds"] for entry in progress]
+            self.assertEqual(elapsed, sorted(elapsed))
+            self.assertGreater(elapsed[-1], 0)
+            self.assertEqual(progress[-1], {"done": 4, "total": 4, "current": "", "already_current": 1,
+                                            "elapsed_seconds": elapsed[-1]})
             self.assertIn(old_content_id, self.deleted)
             self.assertIn(str(new_file), self.state_paths())
             self.assertIn(str(missing), self.state_paths())
             self.assertNotIn(str(removed), self.state_paths())
+            progress.clear()
             explorer._run_sync(self.roots, self.ledger_path, self.state_path)
             self.assertEqual(job_start.call_count, 2)
             self.assertEqual(explorer.sync_state()["result"]["rag"]["result"]["indexed"], 0)
+            self.assertEqual(progress[0], {"done": 4, "total": 4, "current": "", "already_current": 4, "elapsed_seconds": 0})
 
     def test_sync_reports_every_failed_file(self):
         """多数の失敗をすべて返し、以前から未登録のものも次回照合する。"""

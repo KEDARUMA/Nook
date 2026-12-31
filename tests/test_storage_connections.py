@@ -22,9 +22,32 @@ from unittest.mock import patch
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "src"))
 
 from file_manager.storage_connections import Connections, connection_settings
+from rag import env_file
 
 
 class ConnectionsTest(unittest.TestCase):
+    def test_video_decode_settings_use_cpu_limit_and_preserve_existing_config(self):
+        """JSON・旧形式で自動設定、保存、上限適用を確認する。"""
+        for name, original in (("nook.config.json", '{"OTHER": "keep"}'), (".env", "# keep\nOTHER=keep\n")):
+            with self.subTest(name=name), tempfile.TemporaryDirectory() as directory:
+                root = Path(directory)
+                config = root / name
+                config.write_text(original, encoding="utf-8")
+                manager = Connections(root / "state", [], config)
+                with patch.object(env_file, "video_decode_limit", return_value=24):
+                    self.assertEqual(env_file.video_decode_settings(config), {"threads": None, "limit": 24, "effective": 24})
+                    for invalid in (True, 0, 25, 2.5, "12"):
+                        with self.assertRaises(ValueError):
+                            manager.save_video_decode_threads(invalid)
+                    self.assertEqual(config.read_text(encoding="utf-8"), original)
+                    self.assertEqual(manager.save_video_decode_threads(12)["effective"], 12)
+                with patch.object(env_file, "video_decode_limit", return_value=8):
+                    self.assertEqual(env_file.video_decode_settings(config)["effective"], 8)
+                    self.assertEqual(manager.save_video_decode_threads(None), {"threads": None, "limit": 8, "effective": 8})
+                self.assertEqual(env_file.load_env(config)["OTHER"], "keep")
+                if name == ".env":
+                    self.assertTrue(config.read_text(encoding="utf-8").startswith(original))
+
     def test_grouped_smb_expands_in_position_before_s3(self):
         with tempfile.TemporaryDirectory() as directory:
             home = Path(directory)

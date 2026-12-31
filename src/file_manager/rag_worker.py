@@ -38,10 +38,11 @@ def main() -> int:
     last_write = 0.0
 
     def report(progress: dict) -> None:
-        """進み具合を一定間隔で書く（最初と最後は必ず書く）。"""
+        """同期では、処理するファイルが切り替わるたびに進捗を書く。"""
         nonlocal last_write
         now = time.monotonic()
-        if now - last_write < PROGRESS_INTERVAL and progress["done"] not in (0, progress["total"]):
+        if (not arguments.include_unregistered and now - last_write < PROGRESS_INTERVAL
+                and progress["done"] not in (0, progress["total"])):
             return
         last_write = now
         job.write_status(status_file, {**job.IDLE_STATUS, "running": True, "progress": dict(progress),

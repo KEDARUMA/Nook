@@ -11,12 +11,13 @@ import hashlib
 import logging
 import os
 import re
+import shutil
 import sqlite3
 import subprocess
 import tempfile
+import time
 import uuid
 import zipfile
-from contextlib import ExitStack
 from datetime import datetime, timezone
 from pathlib import Path, PurePosixPath
 from typing import Callable, Iterable
@@ -47,6 +48,8 @@ THUMB_DIR_NAME = ".thumb"
 FINGERPRINT_BLOCK = 1024 * 1024
 # 定数: 内容IDの形式の版（計算方法を変えたら上げる）。
 FINGERPRINT_VERSION = "v1"
+# 定数: シーン中央を使う動画を旧登録と区別する接頭辞。
+SCENE_CONTENT_PREFIX = "scene1:"
 # 定数: TXTの分割幅と重なり。
 TEXT_CHUNK_SIZE = 1000
 TEXT_CHUNK_OVERLAP = 100
@@ -76,7 +79,12 @@ def content_id_of(path: Path) -> str:
         for offset in offsets:
             stream.seek(offset)
             digest.update(stream.read(FINGERPRINT_BLOCK))
-    return digest.hexdigest()
+    return _content_prefix(path.name) + digest.hexdigest()
+
+
+def _content_prefix(name: str) -> str:
+    """動画の内容IDには抽出方式の版を付ける。"""
+    return SCENE_CONTENT_PREFIX if file_kind(name) == "video" else ""
 
 
 def chunk_text(text: str) -> list[str]:
@@ -161,18 +169,29 @@ def _single_points(path: Path, kind: str, content_id: str, embedder, member: str
                     {"page": page.number, "page_count": page.page_count, **extra},
                 ))
         return points
-    from .media import audio_segments, video_segments
+    if kind == "video":
+        from rag.video import extract_video_frames
 
-    segments = video_segments(path) if kind == "video" else audio_segments(path)
-    point_type = "video_frame" if kind == "video" else "audio_segment"
+        with extract_video_frames(path, midpoint_only=True) as frames:
+            vectors = embedder.embed_images([frame.path for frame in frames])
+            return [
+                _point(content_id, "video_frame", f"{prefix}{index}", vector,
+                       {"time": frame.time, "scene_start": frame.scene_start, "scene_end": frame.scene_end, **extra})
+                for index, (frame, vector) in enumerate(zip(frames, vectors, strict=True))
+            ]
+    from .media import audio_segments
+
     return [
-        _point(content_id, point_type, f"{prefix}{index}", embedder.embed_media(kind, samples),
+        _point(content_id, "audio_segment", f"{prefix}{index}", embedder.embed_audio(samples),
                {"time": (start + end) / 2.0, "scene_start": start, "scene_end": end, **extra})
-        for index, (start, end, samples) in enumerate(segments)
+        for index, (start, end, samples) in enumerate(audio_segments(path))
     ]
 
 
-def _archive_points(path: Path, content_id: str, embedder, extract_pages: ExtractPages) -> list:
+def _archive_points(
+    path: Path, content_id: str, embedder, extract_pages: ExtractPages,
+    *, prefetch_images: bool = False,
+) -> list:
     """書庫の画像を漫画ビュワーと同じページ順で、TXT・PDF・動画は書庫内の名前付きで登録する。"""
     from rag.archive import extract_archive
     from rag.config import TEMP_ROOT
@@ -186,25 +205,27 @@ def _archive_points(path: Path, content_id: str, embedder, extract_pages: Extrac
         except Exception as error:  # noqa: BLE001  画像がない書庫でも中のTXTなどは登録する
             pages, page_error = [], error
         if pages:
-            vectors = embedder.embed_images([output / page for page in pages])
+            image_paths = [output / page for page in pages]
+            encode = embedder.embed_zip_images if prefetch_images else embedder.embed_images
+            vectors = encode(image_paths)
             points.extend(
                 _point(content_id, "comic_page", str(index), vector, {"page": index, "page_count": len(pages)})
                 for index, vector in enumerate(vectors)
             )
-            # 書庫の展開は大きいので、次の展開の前に消す。
-            for page in pages:
-                (output / page).unlink(missing_ok=True)
-    if path.suffix.casefold() in MEMBER_ARCHIVE_SUFFIXES:
-        try:
-            if _has_member_files(path):
-                with extract_archive(path, TEMP_ROOT) as members:
-                    for member in members:
-                        if member.kind in MEMBER_KINDS:
-                            points.extend(_single_points(member.path, member.kind, content_id, embedder, member.name))
-        except Exception as error:  # noqa: BLE001  中のTXTなどが読めなくても画像ページは登録する
-            if not points:
-                raise
-            LOGGER.warning("書庫内のTXT・PDF・動画を登録できませんでした: %s: %s", path, error)
+        # 展開した画像と、失敗時に残った途中の画像を次の展開前に消す。
+        if output.is_dir():
+            shutil.rmtree(output)
+        if path.suffix.casefold() in MEMBER_ARCHIVE_SUFFIXES:
+            try:
+                if _has_member_files(path):
+                    with extract_archive(path, TEMP_ROOT) as members:
+                        for member in members:
+                            if member.kind in MEMBER_KINDS:
+                                points.extend(_single_points(member.path, member.kind, content_id, embedder, member.name))
+            except Exception as error:  # noqa: BLE001  中のTXTなどが読めなくても画像ページは登録する
+                if not points:
+                    raise
+                LOGGER.warning("書庫内のTXT・PDF・動画を登録できませんでした: %s: %s", path, error)
     if not points:
         raise ValueError(f"書庫に登録できる内容がありません: {page_error or ''}")
     return points
@@ -288,25 +309,40 @@ def run_index(
         if pending_only:
             known = {}
             for path in revisions:
-                stat = connection.execute("SELECT size, mtime_ns FROM files WHERE path = ?", (path,)).fetchone()
+                stat = connection.execute("SELECT size, mtime_ns, content_id FROM files WHERE path = ?", (path,)).fetchone()
                 if stat is not None:
                     known[path] = stat
         else:
             targets = ledger_targets(ledger, roots)
             known = {
-                path: (size, mtime_ns)
-                for path, size, mtime_ns in connection.execute("SELECT path, size, mtime_ns FROM files")
+                path: (size, mtime_ns, content_id)
+                for path, size, mtime_ns, content_id in connection.execute("SELECT path, size, mtime_ns, content_id FROM files")
             }
         # 台帳から消えたファイル（共有フォルダー外になったものを含む）の登録を外す。
         removed = [path for path in known if path not in targets]
-        todo = sorted(path for path, stat in targets.items() if known.get(path) != stat)
+        todo = sorted(
+            path for path, stat in targets.items()
+            if path not in known or known[path][:2] != stat or not known[path][2].startswith(_content_prefix(path))
+        )
+        total = len(targets) if include_unregistered else len(todo)
+        already_current = total - len(todo)
+        elapsed_seconds = 0.0
+
+        def report_progress(done: int, current: str = "") -> None:
+            """同期では登録済みで変更のないファイルも進捗に含める。"""
+            values = {"total": total, "done": already_current + done, "current": current}
+            if include_unregistered:
+                values["already_current"] = already_current
+                values["elapsed_seconds"] = elapsed_seconds
+            progress(values)
+
         # 自動登録では、処理に失敗しても上書き前のベクトルが検索に出ないようにする。
         invalidated = removed + (todo if track_pending else [])
         connection.executemany("DELETE FROM files WHERE path = ?", ((path,) for path in invalidated))
         connection.commit()
         result = {"targets": len(targets), "indexed": 0, "reused": 0, "failed": 0,
                   "removed": len(removed), "purged": 0, "errors": []}
-        progress({"total": len(todo), "done": 0, "current": ""})
+        report_progress(0)
         if not track_pending or has_supported_paths or todo or removed:
             done = 0
             try:
@@ -314,8 +350,9 @@ def run_index(
                 try:
                     store.prepare_write(client)
                     embedder = get_embedder() if todo else None
+                    started = time.monotonic()
                     for path in todo:
-                        progress({"total": len(todo), "done": done, "current": path})
+                        report_progress(done, path)
                         saved = _index_one(
                             Path(path), targets[path], connection, client, embedder, extract_pages, result,
                             verify_stat=track_pending, report_stage=report_stage,
@@ -323,6 +360,9 @@ def run_index(
                         if track_pending and not saved:
                             revisions.pop(path, None)
                         done += 1
+                        elapsed_seconds = time.monotonic() - started
+                    if include_unregistered and todo:
+                        report_progress(done)
                     # どこからも参照されない内容のポイントを消す。
                     orphans = rag_state.orphan_contents(connection) if purge_orphans else []
                     if orphans:
@@ -347,7 +387,7 @@ def run_index(
         if track_pending:
             ledger.executemany("DELETE FROM rag_pending WHERE path = ? AND revision = ?", revisions.items())
             ledger.commit()
-        progress({"total": len(todo), "done": len(todo), "current": ""})
+        report_progress(len(todo))
         return result
     finally:
         connection.close()
@@ -383,7 +423,10 @@ def _index_one(
         if row is None:
             if report_stage is not None:
                 report_stage("embedding", key)
-            points = build_points(path, file_kind(path.name), content_id, embedder, extract_pages)
+            if path.suffix.casefold() == ".zip":
+                points = _archive_points(path, content_id, embedder, extract_pages, prefetch_images=True)
+            else:
+                points = build_points(path, file_kind(path.name), content_id, embedder, extract_pages)
             if verify_stat:
                 _verify_file_stat(path, stat)
             if report_stage is not None:

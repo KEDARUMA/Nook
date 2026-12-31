@@ -13,3 +13,5 @@ output/*
 # 環境ごとの設定（共有のマウント・対象フォルダー）。
 nook.config.json
 .env
+# 再起動前から稼働しているRAG登録にだけ使う移行時の集計値。
+/src/file_manager/ui/vendor/file-icons/ragstat.svg

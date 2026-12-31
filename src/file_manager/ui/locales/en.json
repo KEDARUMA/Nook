@@ -1,4 +1,11 @@
 {
+  "平均 {{0}}/ファイル ｜ 残り {{1}}": "Average {{0}}/file ｜ Remaining {{1}}",
+  "平均・残り時間を計測中…": "Estimating average and remaining time…",
+  "動画のシーン検出": "Video scene detection",
+  "CPU復号スレッド数": "CPU decoding threads",
+  "CPU復号スレッド数（1〜{{0}}、空欄で自動）": "CPU decoding threads (1–{{0}}, blank for auto)",
+  "設定を保存しました": "Settings saved",
+  "ストレージを追加しました。": "Storage added.",
   ".DS_Storeは削除対象外です。再検索してください": ".DS_Store is not subject to deletion. Please search again",
   "10分以上の動画を分割": "Split videos longer than 10 minutes",
   "10秒戻す": "Go back 10 seconds",
